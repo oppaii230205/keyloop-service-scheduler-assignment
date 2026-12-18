@@ -15,7 +15,7 @@ The assessment requires a request for a vehicle, service type, dealership and de
 3. A resource is available unless it has an overlapping confirmed appointment. Working hours, leave, maintenance, holidays and capacity buffers are not modeled. This is a deliberately simplified availability definition, not a claim about real workshops.
 4. Times are explicit UTC offsets on input, stored as instants, and returned in UTC. Requests must be in the future. Intervals are half-open [start, end): a booking ending at 10:00 does not conflict with one starting at 10:00.
 5. One technician and one bay are allocated for the full appointment. Select available resources deterministically by ID. No availability holds, cancellation, rescheduling, alternative-time suggestions or notifications are included.
-6. Each request creates a new booking attempt; retries are not automatically deduplicated. Idempotency keys are a useful future extension, especially after an uncertain network response.
+6. Booking requests require a client-generated idempotency key. Retries with the same key and same normalized request return the original successful response; reuse with a different request returns a conflict. The precise retention policy and failure behavior are proposed below.
 
 ## 3. Context and architecture
 
@@ -33,7 +33,7 @@ flowchart LR
 - **PostgreSQL:** stores reference data and appointments; transactions coordinate concurrent booking attempts.
 - **Observability:** structured application logs and basic request/booking metrics; correlation IDs link events. Avoid customer details in logs.
 
-A single deployable service is appropriate for this bounded exercise. It avoids network boundaries between tightly coupled booking operations. PostgreSQL provides durable storage and transactional locking. A containerized database makes local setup reproducible; the application language and framework are intentionally **not yet selected** and should match the candidate's strengths. OpenAPI and example requests will make the backend easy to evaluate.
+A single deployable service is appropriate for this bounded exercise. It avoids network boundaries between tightly coupled booking operations. PostgreSQL provides durable storage and transactional locking. A containerized database makes local setup reproducible; Java and Spring Boot are the selected application stack, matching the candidate's preference. Spring transaction management and PostgreSQL provide the booking transaction; the exact library versions and persistence approach will be selected during implementation. OpenAPI and example requests will make the backend easy to evaluate.
 
 ## 4. Data and API proposal
 
@@ -41,7 +41,7 @@ Reference entities: Customer; Vehicle (owner); Dealership; ServiceType (duration
 
 Proposed endpoints:
 
-- `POST /appointments`: accepts customerId, vehicleId, dealershipId, serviceTypeId, and startTime. On success return `201 Created`, a Location header and the confirmed appointment.
+- `POST /appointments`: accepts customerId, vehicleId, dealershipId, serviceTypeId, and startTime, plus an `Idempotency-Key` header. On success return `201 Created`, a Location header and the confirmed appointment.
 - `GET /appointments/{id}`: returns the persisted appointment or `404`.
 - Minimal read-only reference-data endpoints or documented seed IDs enable the reviewer to construct requests. Their exact shape remains to be finalized.
 
@@ -57,7 +57,13 @@ Malformed input receives `400`; unknown referenced entities receive `404`; inval
 
 The dealership lock serializes booking decisions at one dealership. Once the first transaction commits, the next checks availability against the committed record. Different dealerships can book concurrently. This is simple and correct **only if every path that creates or changes reservations obeys the same locking protocol** and resource assignments are dealership-scoped. Future cancellation, rescheduling, administrative writes or direct database changes must respect the invariant too. Resource-level locks or PostgreSQL exclusion constraints could improve concurrency or add defense in depth, but would require careful handling of lock ordering and schema trade-offs.
 
-Trade-off: a busy dealership's bookings queue behind one lock. Keep transactions short, index resource/time lookups, set sensible database timeouts, and measure contention before moving to finer-grained locking. No external calls occur inside the transaction. If the database fails, do not report confirmation; a network failure after commit can leave the caller uncertain, hence the future idempotency improvement.
+Trade-off: a busy dealership's bookings queue behind one lock. Keep transactions short, index resource/time lookups, set sensible database timeouts, and measure contention before moving to finer-grained locking. No external calls occur inside the transaction. If the database fails, do not report confirmation. A client can safely retry after an uncertain response using the same idempotency key.
+
+### Retry-safe booking proposal
+
+Require a bounded, non-empty client-generated `Idempotency-Key`. Scope it to the booking endpoint in this single-tenant exercise; a production multi-tenant system must include tenant identity in the scope. Store the key, a canonical request fingerprint, and the successful response status and body in PostgreSQL, with a unique constraint on the scoped key. Normalize the timestamp to an instant before fingerprinting. Do not hash raw JSON, whose field order may vary.
+
+Claim the key inside the same transaction as the booking. Concurrent identical requests contend on its unique database key; after the first commits, the other reads and replays the stored response. If the first transaction rolls back, a subsequent attempt may claim the key. A matching key with a different fingerprint returns `409`. The appointment and replay record commit atomically, so a response lost after commit can be recovered. Validation failures and capacity conflicts are not retained in this proposal; a later retry can produce a different result if availability changes. Successful keys are retained for the lifetime of this exercise's data. Production retention and cleanup must be explicit, since expiry weakens retry guarantees. Limit key length and never log its raw value.
 
 ## 6. Reliability, performance and observability
 
@@ -71,6 +77,7 @@ Trade-off: a busy dealership's bookings queue behind one lock. Keep transactions
 
 - Unit tests for overlap boundaries, service duration, qualification and request validation.
 - Integration tests against real PostgreSQL for durable persistence, correct dealership scoping, resource selection, and rollback when either resource is unavailable.
+- Idempotency integration tests: replay after success, same key with changed request, simultaneous same-key requests, and rollback followed by retry; verify only one appointment exists and replayed response matches.
 - Concurrent integration test: issue simultaneous overlapping requests against a dealership with one eligible technician and one bay; assert exactly one succeeds and no conflicting appointments exist. Also verify a conflict involving either resource independently.
 - Exercise the documented setup, migrations, seed data and API examples from a clean environment. Record actual commands and results in the README when implemented.
 
@@ -78,11 +85,10 @@ These are planned checks, not completed results. Broader production concerns, su
 
 ## 8. GenAI collaboration in design
 
-The candidate selected Scenario A and the backend after discussing the dealership workflow and scenario trade-offs with an AI assistant. The assistant examined the supplied brief, explained the business workflow, and drafted this proposed design, including assumptions and concurrency trade-offs. The candidate's review and decisions are still pending. Subsequent verification, corrections and implementation evidence should be recorded as they actually occur; this document does not claim that design or code has already been validated.
+The candidate selected Scenario A and the backend after discussing the dealership workflow and scenario trade-offs with an AI assistant. The assistant examined the supplied brief, explained the business workflow, and drafted this proposed design, including assumptions and concurrency trade-offs. The candidate reviewed the initial proposal, accepted the simplified availability rules, selected Java and Spring Boot, and requested retry-safe booking. Subsequent verification, corrections and implementation evidence should be recorded as they actually occur; this document does not claim that design or code has already been validated.
 
 ## 9. Decisions to review together
 
-- Confirm the simplified availability rules, especially working hours, bay suitability and back-to-back appointments.
-- Choose the implementation language and framework based on the candidate's preferred stack and local environment.
-- Confirm whether dealership-level serialization is a suitable simplicity/throughput trade-off for this exercise.
-- Decide whether retry-safe booking via an idempotency key belongs in the initial scope.
+- Confirm the proposed idempotency behavior, especially retention and whether failed bookings should be replayed.
+- Review whether dealership-level serialization is a suitable simplicity/throughput trade-off for this exercise.
+- Decide whether any additional workflow is justified after the required booking flow is complete and tested.
