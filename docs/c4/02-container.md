@@ -35,7 +35,7 @@ sequenceDiagram
     participant DB as PostgreSQL
     Client->>App: Submit booking and idempotency key
     App->>App: Validate request format
-    App->>DB: Begin transaction; claim or inspect key
+    App->>DB: Begin transaction and claim or inspect key
     alt Existing success with matching request
         DB-->>App: Stored response
         App->>DB: End transaction
