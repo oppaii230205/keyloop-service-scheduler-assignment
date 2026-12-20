@@ -1,95 +1,190 @@
-# Service Scheduler — system design proposal
+# System Design: Unified Service Scheduler
 
-Status: **Design agreed in principle; implementation and verification pending**. Scenario A, backend implementation. This document distinguishes the assessment requirements from proposed assumptions and implementation decisions. No application has been implemented or tested yet.
+**Scenario A — Ownership | Backend service | Nguyen Hung Thinh**
 
-## 1. Purpose and scope
+This document presents the design for the Keyloop technical assessment. The design is agreed in principle; implementation and verification are still to follow. Detailed API, schema, transaction, and C4 documents are linked at the end.
 
-A dealership needs to confirm vehicle service appointments only when it can reserve both a service bay and a qualified technician for the entire service. The backend exposes a REST API and stores confirmed appointments durably. A documented HTTP client or curl examples will act as the client; a production UI is outside this implementation.
+## 1. Problem and scope
 
-The assessment requires a request for a vehicle, service type, dealership and desired time; an availability check for a bay and qualified technician covering the complete service duration; and a persisted appointment associating customer, vehicle, technician and bay. It also requires a design, observability strategy, tests, README and an honest AI collaboration account.
+A dealership needs to confirm a service appointment only when it has both a suitable service bay and a qualified technician available for the entire job. For example, a 60-minute service requested at 09:00 needs both resources from 09:00 to 10:00. A confirmation must persist the customer, vehicle, technician, and bay associated with the booking.
 
-## 2. Agreed assumptions
+I chose to implement the **backend**: a REST API backed by a persistent database. A simple HTTP client or documented requests will stand in for the frontend. The system selects the technician and bay; the caller does not need to choose them.
 
-1. The request supplies customer, vehicle, dealership, service type and start time. Seed data establishes valid relationships, including vehicle ownership. A vehicle must belong to the customer.
-2. A service type has a positive fixed duration and a required qualification. Technicians have qualifications and belong to one dealership. Bays belong to one dealership and all bays can serve all supported services.
-3. A resource is available unless it has an overlapping confirmed appointment. Working hours, leave, maintenance, holidays and capacity buffers are not modeled. This is a deliberately simplified availability definition, not a claim about real workshops.
-4. Times are explicit UTC offsets on input, stored as instants, and returned in UTC. Requests must be in the future. Intervals are half-open [start, end): a booking ending at 10:00 does not conflict with one starting at 10:00.
-5. One technician and one bay are allocated for the full appointment. Select available resources deterministically by ID. No availability holds, cancellation, rescheduling, alternative-time suggestions or notifications are included.
-6. Booking requests require a client-generated idempotency key. Retries with the same key and same normalized request return the original successful response; reuse with a different request returns a conflict. The precise retention policy and failure behavior are proposed below.
+### Assumptions
 
-## 3. Context and architecture
+| Area | Decision |
+| --- | --- |
+| Customer and vehicle | A vehicle has one current owner, and the booking customer must be that owner. |
+| Services and technicians | Each service has a fixed positive duration and requires one qualification. A technician can hold several qualifications and belongs to one dealership. |
+| Bays | Each bay belongs to one dealership. All bays are suitable for all supported services. |
+| Availability | A resource is available unless an existing confirmed appointment overlaps. Working hours, leave, holidays, maintenance, and preparation buffers are not modeled. |
+| Time | The request includes an offset and the API returns UTC. A new booking must start in the future. Intervals are half-open: `[09:00, 10:00)` and `[10:00, 11:00)` can use the same resources. |
+| Allocation | One qualified technician and one bay are reserved for the full service. The service selects eligible resources deterministically by ID. |
+| Reference data | Customers, vehicles, services, dealerships, technicians, qualifications, and bays are provided as seed data and are not edited concurrently during this exercise. |
+
+Cancellation, rescheduling, suggested alternatives, notifications, and external dealership integrations are outside the initial scope. The system does not prevent a vehicle from having overlapping appointments at different dealerships. Authentication and authorization would be needed for a production deployment; they are not part of this exercise.
+
+## 2. Architecture
 
 ```mermaid
 flowchart LR
-    C[API client / curl] -->|HTTP JSON| API[REST API\nvalidation and error mapping]
-    API --> S[Booking service\nallocation and transaction]
-    S --> DB[(PostgreSQL\nreference data and appointments)]
-    API --> O[Structured logs and metrics]
-    S --> O
+    Client["Booking client<br/>HTTP examples or future application"]
+    subgraph Scheduler["Service Scheduler"]
+        App["Spring Boot application<br/>REST API and booking workflow"]
+        DB[("PostgreSQL<br/>Reference data and bookings")]
+        App -->|"SQL and transactions"| DB
+    end
+    Client -->|"Booking requests and retrieval"| App
+    App -->|"Confirmations and errors"| Client
 ```
 
-- **API:** validates request shape, parses timestamps, exposes the contract and maps domain outcomes to HTTP responses.
-- **Booking service:** checks relationships and eligibility, calculates duration, selects resources, and coordinates atomic reservation.
-- **PostgreSQL:** stores reference data and appointments; transactions coordinate concurrent booking attempts.
-- **Observability:** structured application logs and basic request/booking metrics; correlation IDs link events. Avoid customer details in logs.
+The booking client could eventually be a customer website or a dealership staff tool. For the assessment, it is represented by a test harness or documented HTTP requests.
 
-A single deployable service is appropriate for this bounded exercise. It avoids network boundaries between tightly coupled booking operations. PostgreSQL provides durable storage and transactional locking. A containerized database makes local setup reproducible; Java and Spring Boot are the selected application stack, matching the candidate's preference. Spring transaction management and PostgreSQL provide the booking transaction; the exact library versions and persistence approach will be selected during implementation. OpenAPI and example requests will make the backend easy to evaluate.
+| Component | Responsibility |
+| --- | --- |
+| **Appointment API** | Accept and validate HTTP input, return appointment details, and translate outcomes to consistent responses. |
+| **Booking service** | Coordinate the transaction, validate business relationships, and confirm a booking only after it commits. |
+| **Resource allocator** | Select a qualified technician and a bay at the requested dealership that are free for the full service period. |
+| **Idempotency component** | Recognize retries, replay a successful result, and reject a successful key reused for different details. |
+| **Persistence layer** | Read reference data, perform availability queries, lock the dealership, and persist the appointment and replay result. |
+| **PostgreSQL** | Store data durably and enforce referential integrity, transaction boundaries, and resource overlap constraints. |
 
-## 4. Data and API proposal
+These are logical responsibilities inside one Spring Boot application, not separate deployed services. The [C4 component design](docs/c4/03-component.md) shows the internal relationships in more detail.
 
-Reference entities: Customer; Vehicle (owner); Dealership; ServiceType (duration, required qualification); Technician (dealership, qualifications); ServiceBay (dealership). Appointment records customer, vehicle, dealership, service type, technician, bay, start and end. Foreign keys and sensible database constraints protect referential integrity and positive durations. Appointment duration is captured at booking time, so later service configuration changes do not rewrite history.
+### Technology choices
 
-Proposed endpoints:
+| Technology | Why it fits |
+| --- | --- |
+| **Java and Spring Boot** | A familiar backend stack for a maintainable REST service, validation, and transaction management. |
+| **PostgreSQL** | Provides durable relational storage, foreign keys, transactions, row locking, and range-based exclusion constraints. |
+| **HTTP client and documented examples** | Give the reviewer a simple way to exercise the API without building a full frontend. |
+| **Database migrations and repeatable seed data** | Make schema setup and the demonstration reproducible. The exact migration tool and library versions will be chosen during implementation. |
 
-- `POST /api/v1/appointments`: accepts customerId, vehicleId, dealershipId, serviceTypeId, and startTime, plus an `Idempotency-Key` header. On success return `201 Created`, a Location header and the confirmed appointment.
-- `GET /api/v1/appointments/{id}`: returns the persisted appointment or `404`.
-- Minimal read-only reference-data endpoints or documented seed IDs enable the reviewer to construct requests. Their exact shape remains to be finalized.
+A single application keeps the booking transaction easy to understand and deploy. A containerized database is a possible local setup; the final development setup will be documented after it has been verified.
 
-Malformed input receives `400`; unknown referenced entities receive `404`; invalid business relationships or a past start receive `422`; lack of eligible available capacity receives `409`. Error bodies should have a stable code and a clear message. The precise contract is proposed, not required by the brief.
+## 3. Booking flow
 
-## 5. Booking flow and correctness
+```mermaid
+sequenceDiagram
+    participant Client as Booking client
+    participant App as Spring Boot application
+    participant DB as PostgreSQL
 
-1. Parse and validate input; begin a database transaction.
-2. Claim or inspect the idempotency key, then lock the dealership row using `SELECT ... FOR UPDATE`. Under PostgreSQL's READ COMMITTED isolation, all booking writers for that dealership take this lock **before** reading availability and keep it until commit or rollback.
-3. Within the transaction, read and validate customer, vehicle, dealership and service configuration. Compute the end instant from the service duration.
-4. Find a bay and a qualified technician belonging to that dealership that have no overlapping confirmed appointments. Two intervals overlap when `existing.start < requested.end AND requested.start < existing.end`.
-5. If either resource is missing, roll back and return a capacity conflict. Otherwise insert the appointment and successful idempotency result and commit; return confirmation only after commit.
+    Client->>App: Request booking with idempotency key
+    App->>App: Validate request format
+    App->>DB: Begin transaction and claim key
+    App->>DB: Lock dealership row
+    App->>DB: Validate data and find available resources
+    alt Qualified technician and bay available
+        App->>DB: Save appointment and replay result
+        App->>DB: Commit transaction
+        App-->>Client: Return confirmed appointment
+    else Booking cannot be confirmed
+        App->>DB: Roll back transaction
+        App-->>Client: Return appropriate error
+    end
+```
 
-The dealership lock serializes booking decisions at one dealership. Once the first transaction commits, the next checks availability against the committed record. Different dealerships can book concurrently. This is simple and correct **only if every path that creates or changes reservations obeys the same locking protocol** and resource assignments are dealership-scoped. Future cancellation, rescheduling, administrative writes or direct database changes must respect the invariant too. Resource-level locks could improve concurrency but increase complexity. PostgreSQL exclusion constraints provide defense in depth for technician and bay overlaps.
+For a new request, the service validates the customer, vehicle, dealership, and service type, calculates the end time, and finds both resources. An existing appointment overlaps the requested interval when `existing.start < requested.end` **and** `requested.start < existing.end`. If either resource is unavailable, the transaction rolls back. A successful response is returned only after the appointment and its idempotency result commit together.
 
-Trade-off: a busy dealership's bookings queue behind one lock. Keep transactions short, index resource/time lookups, set sensible database timeouts, and measure contention before moving to finer-grained locking. No external calls occur inside the transaction. If the database fails, do not report confirmation. A client can safely retry after an uncertain response using the same idempotency key.
+The diagram shows the normal new-request path. A matching successful idempotency key is replayed before time-dependent validation, while a key reused with different booking details is rejected.
 
-### Retry-safe booking proposal
+### Preventing double bookings
 
-Require a client-generated UUID `Idempotency-Key`. Scope it to the booking endpoint in this single-tenant exercise; a production multi-tenant system must include tenant identity in the scope. Store the key, a canonical request fingerprint, and the successful response status and body in PostgreSQL, with a unique constraint on the scoped key. Normalize the timestamp to an instant before fingerprinting. Do not hash raw JSON, whose field order may vary.
+Each booking transaction locks the dealership row with `SELECT ... FOR UPDATE` before checking availability, and keeps that lock until commit or rollback. Under PostgreSQL `READ COMMITTED`, the next transaction waiting for that dealership checks availability after the previous transaction completes. This coordination works only if every reservation writer follows the same locking protocol.
 
-Claim the key inside the same transaction as the booking. Concurrent identical requests contend on its unique database key; after the first commits, the other reads and replays the stored response. If the first transaction rolls back, a subsequent attempt may claim the key. A matching key with a different fingerprint returns `409`. The appointment and replay record commit atomically, so a response lost after commit can be recovered. Validation failures and capacity conflicts are not retained in this proposal; a later retry can produce a different result if availability changes. Successful keys are retained for the lifetime of this exercise's data. Production retention and cleanup must be explicit, since expiry weakens retry guarantees. Limit key length and never log its raw value.
+The trade-off is that two unrelated bookings at the same dealership also wait for one another. Different dealerships can proceed independently. This is a reasonable starting point for the assessment: it makes the main correctness rule easy to follow and test. If measured contention becomes a problem, resource-level locking could allow more concurrency but would require more complex selection, rechecks, and lock ordering.
 
-## 6. Reliability, performance and observability
+PostgreSQL exclusion constraints also reject overlapping appointments for the same technician or the same bay. They protect stored data if a write bypasses the normal locking protocol.
 
-- **Reliability:** transaction rollback prevents partial bookings. Database foreign keys and constraints enforce basic data integrity. Return a clear error on storage failure; do not expose internal database details.
-- **Performance and scalability:** index appointments by dealership/resource and time as appropriate, validate with query plans and realistic data if volume warrants it. Scale stateless API instances horizontally while the shared database coordinates booking. The dealership lock limits throughput per dealership.
-- **Maintainability:** keep request mapping, domain rules and persistence concerns separate; migrations and repeatable seed data belong in the repository. Avoid extra services or infrastructure without a demonstrated need.
-- **Observability:** structured logs contain request/correlation ID, operation, outcome, duration and safe identifiers where needed, avoiding names, contact details and raw request bodies. Metrics should cover request counts and latency, booking successes/conflicts, errors and lock wait times where measurable. Propagate a trace ID; distributed tracing infrastructure is a future deployment option, not a claim that it is implemented.
-- **Security boundary:** validate inputs and use parameterized queries. Authentication, authorization, tenant isolation, retention and production secret management are required for a real deployment but are outside this exercise unless explicitly added. Do not expose this unauthenticated prototype to public traffic.
+### Safe retries
 
-## 7. Verification plan
+A client sends a UUID `Idempotency-Key` for each intended booking operation. If a response is lost after commit, retrying the same request with the same key returns the original `201`, appointment body, and `Location`. Reusing a committed key with different normalized booking details returns a conflict. Equivalent timestamp offsets are compared as the same instant.
 
-- Unit tests for overlap boundaries, service duration, qualification and request validation.
-- Integration tests against real PostgreSQL for durable persistence, correct dealership scoping, resource selection, and rollback when either resource is unavailable.
-- Idempotency integration tests: replay after success, same key with changed request, simultaneous same-key requests, and rollback followed by retry; verify only one appointment exists and replayed response matches.
-- Concurrent integration test: issue simultaneous overlapping requests against a dealership with one eligible technician and one bay; assert exactly one succeeds and no conflicting appointments exist. Also verify a conflict involving either resource independently.
-- Exercise the documented setup, migrations, seed data and API examples from a clean environment. Record actual commands and results in the README when implemented.
+The key is claimed inside the booking transaction. A unique constraint coordinates concurrent requests using the same key: the second insert waits for the first transaction, then either reads the committed result or claims the key if the first transaction rolled back. Successful results are kept for the lifetime of the exercise data. Failed attempts are not retained, so a later retry is evaluated again. A production system would need an explicit retention policy.
 
-These are planned checks, not completed results. Broader production concerns, such as load tests and disaster recovery, remain future work.
+## 4. Data and API
 
-## 8. GenAI collaboration in design
+### Database schema
 
-The candidate selected Scenario A and the backend after discussing the dealership workflow and scenario trade-offs with an AI assistant. The assistant examined the supplied brief, explained the business workflow, and drafted this proposed design, including assumptions and concurrency trade-offs. The candidate reviewed the proposal, accepted the simplified availability rules and dealership-level locking, selected Java and Spring Boot, requested retry-safe booking, and agreed to exclusion constraints as a safeguard. Subsequent verification, corrections and implementation evidence should be recorded as they actually occur; this document does not claim that design or code has already been validated.
+```mermaid
+erDiagram
+    CUSTOMER ||--o{ VEHICLE : owns
+    CUSTOMER ||--o{ APPOINTMENT : books
+    VEHICLE ||--o{ APPOINTMENT : has
+    DEALERSHIP ||--o{ TECHNICIAN : has
+    DEALERSHIP ||--o{ SERVICE_BAY : has
+    DEALERSHIP ||--o{ APPOINTMENT : hosts
+    QUALIFICATION ||--o{ SERVICE_TYPE : required_by
+    TECHNICIAN ||--o{ TECHNICIAN_QUALIFICATION : has
+    QUALIFICATION ||--o{ TECHNICIAN_QUALIFICATION : held_by
+    SERVICE_TYPE ||--o{ APPOINTMENT : describes
+    TECHNICIAN ||--o{ APPOINTMENT : assigned_to
+    SERVICE_BAY ||--o{ APPOINTMENT : assigned_to
+    APPOINTMENT ||--o| IDEMPOTENCY_RECORD : associated_with
+```
 
-## 9. Detailed design references
+| Table | Key data and role |
+| --- | --- |
+| `customer` | ID and name. |
+| `vehicle` | ID, customer ID, and unique VIN. Each vehicle has one current owner. |
+| `dealership` | ID and name. Its row is also the coordination point for booking. |
+| `technician` | ID, dealership ID, and name. |
+| `service_bay` | ID, dealership ID, and name. |
+| `qualification` | ID and unique name identifying a technician skill. |
+| `technician_qualification` | Technician and qualification IDs. Their combination is unique. |
+| `service_type` | ID, name, positive duration, and required qualification ID. |
+| `appointment` | ID, customer, vehicle, dealership, service type, technician and bay IDs, plus start, end, and creation time. |
+| `idempotency_record` | Key, normalized request fingerprint, appointment ID, successful response status and body, and creation time. |
 
-- [C4 context](docs/c4/01-system-context.md), [container](docs/c4/02-container.md), and [components](docs/c4/03-component.md).
-- [API contract](docs/api-contract.md), [database schema](docs/database-schema.md), and [transaction and idempotency](docs/transaction-and-idempotency.md).
+An appointment stores both start and end, preserving the booked interval if the service duration changes later. The idempotency claim is initially incomplete within its transaction; it is completed before a successful commit and rolled back if booking fails.
 
-The detailed documents record our current design decisions. Exact framework versions, persistence approach, timeout values and implementation verification remain to be settled.
+Foreign keys and composite foreign keys protect the customer-vehicle and dealership-resource relationships. Check constraints require positive durations and valid appointment periods. Qualification is checked by the booking workflow.
+
+| Endpoint | Purpose | Main outcomes |
+| --- | --- | --- |
+| `POST /api/v1/appointments` | Request a booking with customer, vehicle, dealership, service type, start time, and idempotency key. | `201` confirmed, `400` malformed input, `404` missing record, `422` invalid business data, `409` capacity or key conflict. |
+| `GET /api/v1/appointments/{id}` | Retrieve a persisted appointment. | `200` found or `404` not found. |
+
+Errors use a stable code and a readable message. A temporary database or lock-wait failure can return `503`; the client should retry the same operation with the same key. Unexpected failures must not expose database internals or be mislabeled as capacity conflicts. The [API contract](docs/api-contract.md) contains example requests and responses, and the [schema](docs/database-schema.md) describes the tables and constraints.
+
+## 5. Quality and observability
+
+| Concern | Design approach |
+| --- | --- |
+| **Reliability** | Keep key claim, appointment, and successful replay result in one transaction. Roll back unsuccessful attempts and do not confirm before commit. A same-key retry resolves an uncertain response. |
+| **Performance and scalability** | Keep transactions short, avoid external calls while holding locks, and index allocation queries based on measured query plans. Stateless application instances can share PostgreSQL, while per-dealership locking limits concurrency within a busy dealership. |
+| **Maintainability** | Separate HTTP mapping, booking coordination, allocation, and persistence concerns. Use migrations and seed data; keep the initial deployment as one service. |
+| **Logging** | Emit structured logs with request or correlation ID, operation, outcome, duration, and safe identifiers where needed. Avoid names, contact details, raw request bodies, and raw idempotency keys. |
+| **Metrics and tracing** | Track request counts and latency, successful bookings, capacity conflicts, errors, and lock waits where measurable. Propagate a correlation or trace ID. A distributed tracing backend is a future deployment option, not an implemented feature. |
+
+Database outages and lock timeouts must not result in a false confirmation. If the connection is lost around commit, the result can be uncertain; the client can retry using the same key. Production authentication, authorization, tenant isolation, secret management, backup, and retention require further design before public deployment.
+
+### Verification plan
+
+The following checks are planned, not yet completed:
+
+- Unit tests for duration, time boundaries, qualification, validation, and request normalization.
+- PostgreSQL integration tests for persistence, relationship constraints, each overlap constraint, and transaction rollback.
+- Controlled concurrent requests: one eligible resource pair permits only one overlapping booking; two eligible pairs permit both requests to succeed with different resources.
+- Idempotency tests for replay, changed request under the same key, concurrent identical requests, and retry after rollback.
+- An end-to-end run using the documented setup and example requests, including a restart to verify persistence.
+
+## 6. How I used GenAI during design
+
+I used an AI assistant as a collaborator to explore the problem and document decisions, while keeping ownership of the scope and the reasoning. I first asked it to analyze the assessment and explain Keyloop's dealership context and all four scenarios. I then chose Scenario A and the backend to demonstrate the skills I wanted to discuss in an interview.
+
+I asked for a business workflow before designing the system, then worked through the C4 context, container, and component views. Where the brief was ambiguous, I reviewed the suggested assumptions and chose the simplified availability model, one vehicle owner, and one required qualification per service. I selected Java and Spring Boot and kept cancellation, rescheduling, and alternative-time suggestions outside the initial scope.
+
+I used follow-up questions to challenge the design rather than accept the first answer. For example, I asked how resource-level locking compared with dealership-level locking, then chose the latter for its simpler correctness model. I also questioned whether idempotency was necessary if a booking already occupied resources. The discussion identified a concrete counterexample: a retry could allocate a second technician and bay if the dealership still had capacity. I chose to retain idempotency and asked how PostgreSQL coordinates two simultaneous claims for the same key.
+
+I also pointed out a Mermaid diagram that did not render. The assistant identified a semicolon in a sequence message as the likely syntax issue, provided a corrected version, and updated the repository after I requested it. This reinforced the need to check AI-generated artifacts rather than assume they work.
+
+The design and its supporting documents record these decisions. Database concurrency behavior, API behavior, and implementation quality remain to be validated with the tests above; I do not claim those tests have already passed. I will review the resulting implementation and record actual verification and refinements in the README's AI collaboration narrative.
+
+## 7. Supporting design documents
+
+- [C4: system context](docs/c4/01-system-context.md), [container](docs/c4/02-container.md), and [components](docs/c4/03-component.md)
+- [API contract and error examples](docs/api-contract.md)
+- [Database schema and constraints](docs/database-schema.md)
+- [Transaction, idempotency, and verification details](docs/transaction-and-idempotency.md)
