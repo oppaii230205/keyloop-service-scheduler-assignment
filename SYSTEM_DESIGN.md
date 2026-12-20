@@ -155,10 +155,18 @@ Errors use a stable code and a readable message. A temporary database or lock-wa
 | **Reliability** | Keep key claim, appointment, and successful replay result in one transaction. Roll back unsuccessful attempts and do not confirm before commit. A same-key retry resolves an uncertain response. |
 | **Performance and scalability** | Keep transactions short, avoid external calls while holding locks, and index allocation queries based on measured query plans. Stateless application instances can share PostgreSQL, while per-dealership locking limits concurrency within a busy dealership. |
 | **Maintainability** | Separate HTTP mapping, booking coordination, allocation, and persistence concerns. Use migrations and seed data; keep the initial deployment as one service. |
-| **Logging** | Emit structured logs with request or correlation ID, operation, outcome, duration, and safe identifiers where needed. Avoid names, contact details, raw request bodies, and raw idempotency keys. |
-| **Metrics and tracing** | Track request counts and latency, successful bookings, capacity conflicts, errors, and lock waits where measurable. Propagate a correlation or trace ID. A distributed tracing backend is a future deployment option, not an implemented feature. |
 
 Database outages and lock timeouts must not result in a false confirmation. If the connection is lost around commit, the result can be uncertain; the client can retry using the same key. Production authentication, authorization, tenant isolation, secret management, backup, and retention require further design before public deployment.
+
+### Observability strategy
+
+The aim is to investigate an individual booking, distinguish normal capacity conflicts from system failures, and notice slow operations. The planned signals are:
+
+- **Structured logs:** record a request correlation ID, operation, outcome, and duration. Record safe diagnostic context for unexpected failures without returning internal details to callers. Do not log customer names, contact details, VINs, raw request bodies, or raw idempotency keys.
+- **Metrics:** track request counts and latency, booking successes and capacity conflicts, idempotency replays and key conflicts, and unexpected or database and lock-wait failures where measurable. Use bounded labels such as operation and outcome; do not use customer, appointment, or key values as metric labels.
+- **Correlation and tracing:** attach a correlation ID to the events for one HTTP request. A retry has its own request ID. Distributed tracing across services and a tracing backend are future options; they are not required for this single-service exercise.
+
+During implementation I will document how to inspect the signals locally and demonstrate a successful booking and a capacity conflict in the logs or metrics. I will verify the distinction between expected conflicts and unexpected failures, and report only telemetry that is actually implemented and checked.
 
 ### Verification plan
 
