@@ -1,6 +1,6 @@
 # Service Scheduler — system design proposal
 
-Status: **Draft for discussion**. Scenario A, backend implementation. This document distinguishes the assessment requirements from proposed assumptions and implementation decisions. No application has been implemented or tested yet.
+Status: **Design agreed in principle; implementation and verification pending**. Scenario A, backend implementation. This document distinguishes the assessment requirements from proposed assumptions and implementation decisions. No application has been implemented or tested yet.
 
 ## 1. Purpose and scope
 
@@ -8,7 +8,7 @@ A dealership needs to confirm vehicle service appointments only when it can rese
 
 The assessment requires a request for a vehicle, service type, dealership and desired time; an availability check for a bay and qualified technician covering the complete service duration; and a persisted appointment associating customer, vehicle, technician and bay. It also requires a design, observability strategy, tests, README and an honest AI collaboration account.
 
-## 2. Proposed assumptions for review
+## 2. Agreed assumptions
 
 1. The request supplies customer, vehicle, dealership, service type and start time. Seed data establishes valid relationships, including vehicle ownership. A vehicle must belong to the customer.
 2. A service type has a positive fixed duration and a required qualification. Technicians have qualifications and belong to one dealership. Bays belong to one dealership and all bays can serve all supported services.
@@ -41,8 +41,8 @@ Reference entities: Customer; Vehicle (owner); Dealership; ServiceType (duration
 
 Proposed endpoints:
 
-- `POST /appointments`: accepts customerId, vehicleId, dealershipId, serviceTypeId, and startTime, plus an `Idempotency-Key` header. On success return `201 Created`, a Location header and the confirmed appointment.
-- `GET /appointments/{id}`: returns the persisted appointment or `404`.
+- `POST /api/v1/appointments`: accepts customerId, vehicleId, dealershipId, serviceTypeId, and startTime, plus an `Idempotency-Key` header. On success return `201 Created`, a Location header and the confirmed appointment.
+- `GET /api/v1/appointments/{id}`: returns the persisted appointment or `404`.
 - Minimal read-only reference-data endpoints or documented seed IDs enable the reviewer to construct requests. Their exact shape remains to be finalized.
 
 Malformed input receives `400`; unknown referenced entities receive `404`; invalid business relationships or a past start receive `422`; lack of eligible available capacity receives `409`. Error bodies should have a stable code and a clear message. The precise contract is proposed, not required by the brief.
@@ -50,18 +50,18 @@ Malformed input receives `400`; unknown referenced entities receive `404`; inval
 ## 5. Booking flow and correctness
 
 1. Parse and validate input; begin a database transaction.
-2. Lock the dealership row using `SELECT ... FOR UPDATE`. Under PostgreSQL's READ COMMITTED isolation, all booking writers for that dealership take this lock **before** reading availability and keep it until commit or rollback.
+2. Claim or inspect the idempotency key, then lock the dealership row using `SELECT ... FOR UPDATE`. Under PostgreSQL's READ COMMITTED isolation, all booking writers for that dealership take this lock **before** reading availability and keep it until commit or rollback.
 3. Within the transaction, read and validate customer, vehicle, dealership and service configuration. Compute the end instant from the service duration.
 4. Find a bay and a qualified technician belonging to that dealership that have no overlapping confirmed appointments. Two intervals overlap when `existing.start < requested.end AND requested.start < existing.end`.
-5. If either resource is missing, roll back and return a capacity conflict. Otherwise insert the appointment and commit; return confirmation only after commit.
+5. If either resource is missing, roll back and return a capacity conflict. Otherwise insert the appointment and successful idempotency result and commit; return confirmation only after commit.
 
-The dealership lock serializes booking decisions at one dealership. Once the first transaction commits, the next checks availability against the committed record. Different dealerships can book concurrently. This is simple and correct **only if every path that creates or changes reservations obeys the same locking protocol** and resource assignments are dealership-scoped. Future cancellation, rescheduling, administrative writes or direct database changes must respect the invariant too. Resource-level locks or PostgreSQL exclusion constraints could improve concurrency or add defense in depth, but would require careful handling of lock ordering and schema trade-offs.
+The dealership lock serializes booking decisions at one dealership. Once the first transaction commits, the next checks availability against the committed record. Different dealerships can book concurrently. This is simple and correct **only if every path that creates or changes reservations obeys the same locking protocol** and resource assignments are dealership-scoped. Future cancellation, rescheduling, administrative writes or direct database changes must respect the invariant too. Resource-level locks could improve concurrency but increase complexity. PostgreSQL exclusion constraints provide defense in depth for technician and bay overlaps.
 
 Trade-off: a busy dealership's bookings queue behind one lock. Keep transactions short, index resource/time lookups, set sensible database timeouts, and measure contention before moving to finer-grained locking. No external calls occur inside the transaction. If the database fails, do not report confirmation. A client can safely retry after an uncertain response using the same idempotency key.
 
 ### Retry-safe booking proposal
 
-Require a bounded, non-empty client-generated `Idempotency-Key`. Scope it to the booking endpoint in this single-tenant exercise; a production multi-tenant system must include tenant identity in the scope. Store the key, a canonical request fingerprint, and the successful response status and body in PostgreSQL, with a unique constraint on the scoped key. Normalize the timestamp to an instant before fingerprinting. Do not hash raw JSON, whose field order may vary.
+Require a client-generated UUID `Idempotency-Key`. Scope it to the booking endpoint in this single-tenant exercise; a production multi-tenant system must include tenant identity in the scope. Store the key, a canonical request fingerprint, and the successful response status and body in PostgreSQL, with a unique constraint on the scoped key. Normalize the timestamp to an instant before fingerprinting. Do not hash raw JSON, whose field order may vary.
 
 Claim the key inside the same transaction as the booking. Concurrent identical requests contend on its unique database key; after the first commits, the other reads and replays the stored response. If the first transaction rolls back, a subsequent attempt may claim the key. A matching key with a different fingerprint returns `409`. The appointment and replay record commit atomically, so a response lost after commit can be recovered. Validation failures and capacity conflicts are not retained in this proposal; a later retry can produce a different result if availability changes. Successful keys are retained for the lifetime of this exercise's data. Production retention and cleanup must be explicit, since expiry weakens retry guarantees. Limit key length and never log its raw value.
 
@@ -85,10 +85,11 @@ These are planned checks, not completed results. Broader production concerns, su
 
 ## 8. GenAI collaboration in design
 
-The candidate selected Scenario A and the backend after discussing the dealership workflow and scenario trade-offs with an AI assistant. The assistant examined the supplied brief, explained the business workflow, and drafted this proposed design, including assumptions and concurrency trade-offs. The candidate reviewed the initial proposal, accepted the simplified availability rules, selected Java and Spring Boot, and requested retry-safe booking. Subsequent verification, corrections and implementation evidence should be recorded as they actually occur; this document does not claim that design or code has already been validated.
+The candidate selected Scenario A and the backend after discussing the dealership workflow and scenario trade-offs with an AI assistant. The assistant examined the supplied brief, explained the business workflow, and drafted this proposed design, including assumptions and concurrency trade-offs. The candidate reviewed the proposal, accepted the simplified availability rules and dealership-level locking, selected Java and Spring Boot, requested retry-safe booking, and agreed to exclusion constraints as a safeguard. Subsequent verification, corrections and implementation evidence should be recorded as they actually occur; this document does not claim that design or code has already been validated.
 
-## 9. Decisions to review together
+## 9. Detailed design references
 
-- Confirm the proposed idempotency behavior, especially retention and whether failed bookings should be replayed.
-- Review whether dealership-level serialization is a suitable simplicity/throughput trade-off for this exercise.
-- Decide whether any additional workflow is justified after the required booking flow is complete and tested.
+- [C4 context](docs/c4/01-system-context.md), [container](docs/c4/02-container.md), and [components](docs/c4/03-component.md).
+- [API contract](docs/api-contract.md), [database schema](docs/database-schema.md), and [transaction and idempotency](docs/transaction-and-idempotency.md).
+
+The detailed documents record our current design decisions. Exact framework versions, persistence approach, timeout values and implementation verification remain to be settled.

@@ -60,7 +60,7 @@ A reused key with a different request is rejected. A successful appointment and 
 
 Under PostgreSQL READ COMMITTED, every reservation writer must lock the relevant dealership row before checking availability and retain the lock until commit or rollback. Subsequent availability queries can then see the prior lock holder's committed appointment. Booking transactions for the same dealership serialize; different dealerships can proceed independently. A writer bypassing the protocol is not protected by it.
 
-Technicians and bays belong to a dealership. The system prevents overlapping confirmed bookings for those resources; preventing overlapping bookings for the same vehicle at different dealerships is outside the agreed scope. Evaluate PostgreSQL exclusion constraints as defense in depth during detailed design; their use is not yet decided.
+Technicians and bays belong to a dealership. The system prevents overlapping confirmed bookings for those resources; preventing overlapping bookings for the same vehicle at different dealerships is outside the agreed scope. PostgreSQL exclusion constraints will provide defense in depth for technician and bay overlap.
 
 ## Trade-offs
 
