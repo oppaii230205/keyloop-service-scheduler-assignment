@@ -17,7 +17,7 @@ public class BookingService {
   }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
-  public Appointment book(
+  public BookingOutcome book(
       UUID key, UUID customer, UUID vehicle, UUID dealership, UUID service, Instant start) {
     String fingerprint =
         String.join(
@@ -28,7 +28,7 @@ public class BookingService {
             service.toString(),
             start.toString());
     if (!idempotency.claim(key, fingerprint)) {
-      return find(idempotency.findAppointmentId(key, fingerprint));
+      return new BookingOutcome(find(idempotency.findAppointmentId(key, fingerprint)), true);
     }
     repository.lockDealership(dealership);
     repository.validateCustomerAndVehicle(customer, vehicle);
@@ -62,7 +62,7 @@ public class BookingService {
             created);
     repository.insert(appointment);
     idempotency.complete(key, appointment.id());
-    return appointment;
+    return new BookingOutcome(appointment, false);
   }
 
   public Appointment find(UUID id) {

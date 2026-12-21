@@ -1,5 +1,6 @@
 package com.keyloop.scheduler;
 
+import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
@@ -26,7 +27,8 @@ public class AppointmentController {
   @PostMapping
   public ResponseEntity<Appointment> create(
       @RequestHeader(value = "Idempotency-Key", required = false) String key,
-      @RequestBody Request r) {
+      @RequestBody Request r,
+      HttpServletRequest request) {
     UUID idempotencyKey = parseUuid(key);
     UUID customer = parseUuid(r.customerId()),
         vehicle = parseUuid(r.vehicleId()),
@@ -42,8 +44,11 @@ public class AppointmentController {
     if (!start.equals(start.truncatedTo(ChronoUnit.MICROS)))
       throw new BookingException(
           400, "INVALID_REQUEST", "Start time precision must not exceed microseconds.");
-    Appointment appointment =
+    BookingOutcome outcome =
         bookings.book(idempotencyKey, customer, vehicle, dealer, service, start);
+    request.setAttribute(
+        BookingObservabilityFilter.OUTCOME, outcome.replayed() ? "replay" : "created");
+    Appointment appointment = outcome.appointment();
     return ResponseEntity.created(URI.create("/api/v1/appointments/" + appointment.id()))
         .body(appointment);
   }

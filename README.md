@@ -51,3 +51,19 @@ A successful retry returns `201`, the same appointment Location, and its current
 The full suite was run with `.\mvnw.cmd -q test` on Java 21: 13 API integration tests and 4 schema tests passed against PostgreSQL 17.7. These include concurrent same-key claims, a lock timeout followed by retry, and rollback after appointment insertion. The documented create, replay and retrieval example was also run against the local Compose database; its temporary records were removed.
 
 After changing the replay contract to return the current appointment representation, the PostgreSQL integration suite was rerun, including a test that changes the appointment and verifies the retry returns its updated representation.
+
+## Observability
+
+The service emits JSON console events named `booking.completed` with a server-generated `correlationId`, outcome and duration. Each response includes `X-Correlation-Id`; a retry gets a new ID. Events do not intentionally include raw request bodies, personal details or idempotency keys.
+
+After running a booking request from the example above, send the same booking with a new idempotency key to demonstrate a capacity conflict when no other resource pair is available. Inspect the console for `created` and `capacity_conflict`, then inspect local metrics:
+
+```powershell
+Invoke-RestMethod 'http://localhost:8080/actuator/metrics/scheduler.booking.outcomes'
+Invoke-RestMethod 'http://localhost:8080/actuator/metrics/http.server.requests'
+```
+
+Booking outcome labels include `created`, `replay`, `capacity_conflict`, `key_conflict`, `invalid_request`, `temporary_failure` and `unexpected_error`. Counters are process-local and reset on restart. HTTP timers provide request counts and latency. The Actuator health and metrics endpoints are exposed without authentication in this development setup; restrict or disable access in production. Distributed tracing, dashboards and a metrics backend are not configured.
+
+Verification: the PostgreSQL integration suite checks correlation, outcome classification, metrics, and rollback handling. The local demonstration produced one successful booking and one conflict with corresponding JSON events and metric counts; its temporary database records were removed.
+The verification command was `.\mvnw.cmd -q test` using Java 21: 15 booking API integration tests and 4 schema integration tests passed against PostgreSQL 17.7. OpenSpec strict validation also passed.

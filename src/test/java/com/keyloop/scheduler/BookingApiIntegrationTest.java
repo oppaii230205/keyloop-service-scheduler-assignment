@@ -2,6 +2,10 @@ package com.keyloop.scheduler;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.net.*;
 import java.net.http.*;
 import java.sql.*;
@@ -9,6 +13,8 @@ import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -51,6 +57,7 @@ class BookingApiIntegrationTest {
   }
 
   @LocalServerPort int port;
+  @Autowired MeterRegistry metrics;
   static final String CUSTOMER_ID = "11111111-1111-4111-8111-111111111111",
       VEHICLE_ID = "22222222-2222-4222-8222-222222222222",
       DEALERSHIP_ID = "33333333-3333-4333-8333-333333333333",
@@ -257,6 +264,7 @@ class BookingApiIntegrationTest {
   @Test
   void failureAfterAppointmentInsertRollsBackBothRecords() throws Exception {
     String key = UUID.randomUUID().toString();
+    double createdBefore = outcomeCount("created"), errorBefore = outcomeCount("unexpected_error");
     sql(
         "CREATE FUNCTION fail_completion() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE"
             + " EXCEPTION 'forced completion failure'; END $$");
@@ -268,6 +276,8 @@ class BookingApiIntegrationTest {
           500, postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START), key).statusCode());
       assertEquals(0, count("appointment"));
       assertEquals(0, keyCount(key));
+      assertEquals(createdBefore, outcomeCount("created"));
+      assertEquals(errorBefore + 1, outcomeCount("unexpected_error"));
     } finally {
       sql("DROP TRIGGER fail_completion_trigger ON idempotency_record");
       sql("DROP FUNCTION fail_completion()");
@@ -358,6 +368,7 @@ class BookingApiIntegrationTest {
 
   @Test
   void keyWaitTimeoutCanBeRetriedAfterRollback() throws Exception {
+    double temporaryBefore = outcomeCount("temporary_failure");
     String key = UUID.randomUUID().toString();
     sql(
         "CREATE FUNCTION short_key_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM"
@@ -376,6 +387,7 @@ class BookingApiIntegrationTest {
       }
       assertEquals(
           503, postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START), key).statusCode());
+      assertEquals(temporaryBefore + 1, outcomeCount("temporary_failure"));
       lock.rollback();
     } finally {
       sql("DROP TRIGGER short_key_wait_trigger ON idempotency_record");
@@ -384,6 +396,88 @@ class BookingApiIntegrationTest {
     assertEquals(
         201, postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START), key).statusCode());
     assertEquals(1, count("appointment"));
+  }
+
+  double outcomeCount(String outcome) {
+    var counter = metrics.find("scheduler.booking.outcomes").tag("outcome", outcome).counter();
+    return counter == null ? 0 : counter.count();
+  }
+
+  @Test
+  void observabilityRecordsSafeCorrelatedOutcomesAndHttpTiming() throws Exception {
+    Logger logger = (Logger) LoggerFactory.getLogger(BookingObservabilityFilter.class);
+    ListAppender<ILoggingEvent> events = new ListAppender<>();
+    events.start();
+    logger.addAppender(events);
+    String key = UUID.randomUUID().toString();
+    String body = json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START);
+    long httpBefore =
+        metrics.find("http.server.requests").timers().stream()
+            .mapToLong(timer -> timer.count())
+            .sum();
+    double createdBefore = outcomeCount("created"), replayBefore = outcomeCount("replay");
+    double capacityBefore = outcomeCount("capacity_conflict"),
+        keyBefore = outcomeCount("key_conflict");
+    try {
+      var created = postWithKey(body, key);
+      var replay = postWithKey(body, key);
+      var capacity = post(body);
+      var mismatch = postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, "2099-01-01T10:00:00Z"), key);
+      assertEquals(201, created.statusCode());
+      assertEquals(201, replay.statusCode());
+      assertEquals(409, capacity.statusCode());
+      assertEquals(409, mismatch.statusCode());
+      String firstId = created.headers().firstValue("X-Correlation-Id").orElseThrow();
+      String secondId = replay.headers().firstValue("X-Correlation-Id").orElseThrow();
+      assertNotEquals(firstId, secondId);
+      assertEquals(createdBefore + 1, outcomeCount("created"));
+      assertEquals(replayBefore + 1, outcomeCount("replay"));
+      assertEquals(capacityBefore + 1, outcomeCount("capacity_conflict"));
+      assertEquals(keyBefore + 1, outcomeCount("key_conflict"));
+      assertTrue(
+          events.list.stream()
+              .anyMatch(
+                  event ->
+                      event.getKeyValuePairs().stream()
+                          .anyMatch(
+                              pair ->
+                                  pair.key.equals("correlationId") && pair.value.equals(firstId))));
+      var metricsResponse = get("/actuator/metrics/scheduler.booking.outcomes");
+      assertEquals(200, metricsResponse.statusCode());
+      assertTrue(metricsResponse.body().contains("scheduler.booking.outcomes"));
+      assertEquals(4, events.list.size());
+      assertTrue(
+          events.list.stream()
+              .anyMatch(
+                  event ->
+                      event.getKeyValuePairs().stream()
+                          .anyMatch(
+                              pair ->
+                                  pair.key.equals("correlationId")
+                                      && pair.value.equals(secondId))));
+      String allLogs =
+          events.list.stream()
+              .map(event -> event.getFormattedMessage() + event.getKeyValuePairs())
+              .reduce("", String::concat);
+      assertFalse(allLogs.contains(key));
+      assertFalse(allLogs.contains(body));
+      assertTrue(
+          metrics.find("http.server.requests").timers().stream()
+                  .mapToLong(timer -> timer.count())
+                  .sum()
+              >= httpBefore + 4);
+      assertTrue(
+          metrics.find("scheduler.booking.outcomes").counters().stream()
+              .flatMap(counter -> counter.getId().getTags().stream())
+              .noneMatch(
+                  tag ->
+                      tag.getValue().contains(CUSTOMER_ID)
+                          || tag.getValue().contains(key)
+                          || tag.getValue().contains(firstId)));
+    } finally {
+      logger.detachAppender(events);
+      events.stop();
+    }
   }
 
   @Test
