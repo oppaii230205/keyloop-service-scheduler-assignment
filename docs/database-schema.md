@@ -30,7 +30,7 @@ erDiagram
 | `technician_qualification` | `(technician_id, qualification_id)` primary key and foreign keys |
 | `service_type` | `id` primary key, required `name`, positive `duration_minutes`, required `required_qualification_id` foreign key |
 | `appointment` | `id`, required customer, vehicle, dealership, service type, technician and bay IDs, `starts_at`, `ends_at`, `created_at` |
-| `idempotency_record` | UUID `key` primary key, required `request_fingerprint`, nullable during transaction `appointment_id`, `response_status`, `response_body`, and required `created_at` |
+| `idempotency_record` | UUID `key` primary key, required `request_fingerprint`, nullable during transaction `appointment_id`, `response_status`, text `response_body`, and required `created_at` |
 
 One qualification is required per service type. Seeded reference data is not modified concurrently during this exercise. Each technician and bay belongs to one dealership; all bays are suitable for all services. Working hours and leave are not modeled. Appointments represent confirmed bookings; cancellation and status management are deferred.
 

@@ -24,7 +24,10 @@ public class AppointmentController {
       String startTime) {}
 
   @PostMapping
-  public ResponseEntity<Appointment> create(@RequestBody Request r) {
+  public ResponseEntity<String> create(
+      @RequestHeader(value = "Idempotency-Key", required = false) String key,
+      @RequestBody Request r) {
+    UUID idempotencyKey = parseUuid(key);
     UUID customer = parseUuid(r.customerId()),
         vehicle = parseUuid(r.vehicleId()),
         dealer = parseUuid(r.dealershipId()),
@@ -39,8 +42,11 @@ public class AppointmentController {
     if (!start.equals(start.truncatedTo(ChronoUnit.MICROS)))
       throw new BookingException(
           400, "INVALID_REQUEST", "Start time precision must not exceed microseconds.");
-    Appointment a = bookings.book(customer, vehicle, dealer, service, start);
-    return ResponseEntity.created(URI.create("/api/v1/appointments/" + a.id())).body(a);
+    BookingResult result = bookings.book(idempotencyKey, customer, vehicle, dealer, service, start);
+    return ResponseEntity.status(result.status())
+        .location(URI.create("/api/v1/appointments/" + result.appointmentId()))
+        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+        .body(result.body());
   }
 
   @GetMapping("/{id}")

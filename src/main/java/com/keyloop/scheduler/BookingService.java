@@ -9,14 +9,32 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class BookingService {
   private final BookingRepository repository;
+  private final IdempotencyRepository idempotency;
+  private final tools.jackson.databind.ObjectMapper mapper;
 
-  public BookingService(BookingRepository repository) {
+  public BookingService(
+      BookingRepository repository,
+      IdempotencyRepository idempotency,
+      tools.jackson.databind.ObjectMapper mapper) {
     this.repository = repository;
+    this.idempotency = idempotency;
+    this.mapper = mapper;
   }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
-  public Appointment book(
-      UUID customer, UUID vehicle, UUID dealership, UUID service, Instant start) {
+  public BookingResult book(
+      UUID key, UUID customer, UUID vehicle, UUID dealership, UUID service, Instant start) {
+    String fingerprint =
+        String.join(
+            "|",
+            customer.toString(),
+            vehicle.toString(),
+            dealership.toString(),
+            service.toString(),
+            start.toString());
+    if (!idempotency.claim(key, fingerprint)) {
+      return idempotency.replay(key, fingerprint);
+    }
     repository.lockDealership(dealership);
     repository.validateCustomerAndVehicle(customer, vehicle);
     int durationMinutes = repository.findServiceDuration(service);
@@ -48,7 +66,9 @@ public class BookingService {
             end,
             created);
     repository.insert(appointment);
-    return appointment;
+    String body = mapper.writeValueAsString(appointment);
+    idempotency.complete(key, appointment, body);
+    return new BookingResult(201, appointment.id(), body);
   }
 
   public Appointment find(UUID id) {

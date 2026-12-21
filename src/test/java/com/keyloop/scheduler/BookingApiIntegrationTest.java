@@ -70,6 +70,7 @@ class BookingApiIntegrationTest {
 
   @BeforeEach
   void reset() throws Exception {
+    sql("DELETE FROM idempotency_record");
     sql("DELETE FROM appointment");
     sql(
         "DELETE FROM technician_qualification WHERE"
@@ -94,9 +95,14 @@ class BookingApiIntegrationTest {
   }
 
   HttpResponse<String> post(String body) throws Exception {
+    return postWithKey(body, UUID.randomUUID().toString());
+  }
+
+  HttpResponse<String> postWithKey(String body, String key) throws Exception {
     return client.send(
         HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/appointments"))
             .header("Content-Type", "application/json")
+            .header("Idempotency-Key", key)
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .build(),
         HttpResponse.BodyHandlers.ofString());
@@ -176,6 +182,192 @@ class BookingApiIntegrationTest {
       sql("DROP TRIGGER fail_booking_trigger ON appointment");
       sql("DROP FUNCTION fail_booking()");
     }
+  }
+
+  @Test
+  void keyValidationReplayAndMismatch() throws Exception {
+    var body = json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START);
+    var missing =
+        client.send(
+            HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/appointments"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build(),
+            HttpResponse.BodyHandlers.ofString());
+    assertEquals(400, missing.statusCode());
+    assertEquals(400, postWithKey(body, "bad-key").statusCode());
+    String key = UUID.randomUUID().toString();
+    var original = postWithKey(body, key);
+    assertEquals(201, original.statusCode(), original.body());
+    var replay = postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, "2099-01-01T16:00:00+07:00"), key);
+    assertEquals(original.statusCode(), replay.statusCode());
+    assertEquals(original.body(), replay.body());
+    assertEquals(
+        original.headers().firstValue("location"), replay.headers().firstValue("location"));
+    assertEquals(
+        409,
+        postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, "2099-01-01T10:00:00Z"), key).statusCode());
+    assertEquals(1, count("appointment"));
+  }
+
+  @Test
+  void replayStillWorksAfterRequestedTimeHasPassed() throws Exception {
+    String key = UUID.randomUUID().toString();
+    Instant start = Instant.now().plusSeconds(5).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    String body = json(CUSTOMER_ID, SERVICE_TYPE_ID, start.toString());
+    var original = postWithKey(body, key);
+    assertEquals(201, original.statusCode());
+    while (!Instant.now().isAfter(start)) {
+      Thread.sleep(50);
+    }
+    var replay = postWithKey(body, key);
+    assertEquals(201, replay.statusCode());
+    assertEquals(original.body(), replay.body());
+  }
+
+  @Test
+  void failedAttemptReleasesClaim() throws Exception {
+    assertEquals(201, post(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START)).statusCode());
+    String key = UUID.randomUUID().toString();
+    assertEquals(
+        409, postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START), key).statusCode());
+    assertEquals(0, keyCount(key));
+    sql("DELETE FROM idempotency_record");
+    sql("DELETE FROM appointment");
+    assertEquals(
+        201, postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START), key).statusCode());
+  }
+
+  @Test
+  void failureAfterAppointmentInsertRollsBackBothRecords() throws Exception {
+    String key = UUID.randomUUID().toString();
+    sql(
+        "CREATE FUNCTION fail_completion() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE"
+            + " EXCEPTION 'forced completion failure'; END $$");
+    sql(
+        "CREATE TRIGGER fail_completion_trigger BEFORE UPDATE ON idempotency_record FOR EACH ROW"
+            + " EXECUTE FUNCTION fail_completion()");
+    try {
+      assertEquals(
+          500, postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START), key).statusCode());
+      assertEquals(0, count("appointment"));
+      assertEquals(0, keyCount(key));
+    } finally {
+      sql("DROP TRIGGER fail_completion_trigger ON idempotency_record");
+      sql("DROP FUNCTION fail_completion()");
+    }
+  }
+
+  int count(String table) throws Exception {
+    try (var c = connection();
+        var st = c.createStatement();
+        var rs = st.executeQuery("SELECT count(*) FROM " + table)) {
+      rs.next();
+      return rs.getInt(1);
+    }
+  }
+
+  int keyCount(String key) throws Exception {
+    try (var c = connection();
+        var st = c.prepareStatement("SELECT count(*) FROM idempotency_record WHERE key=?::uuid")) {
+      st.setString(1, key);
+      try (var rs = st.executeQuery()) {
+        rs.next();
+        return rs.getInt(1);
+      }
+    }
+  }
+
+  @Test
+  void concurrentMatchingKeyReplaysOneBooking() throws Exception {
+    verifyConcurrentKey(false);
+  }
+
+  @Test
+  void concurrentDifferentRequestsRejectKeyReuse() throws Exception {
+    verifyConcurrentKey(true);
+  }
+
+  void verifyConcurrentKey(boolean different) throws Exception {
+    String key = UUID.randomUUID().toString();
+    String firstBody = json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START);
+    String secondBody =
+        different ? json(CUSTOMER_ID, SERVICE_TYPE_ID, "2099-01-01T10:00:00Z") : firstBody;
+    try (Connection lock = connection()) {
+      lock.setAutoCommit(false);
+      try (var st = lock.createStatement()) {
+        st.executeQuery("SELECT id FROM dealership WHERE id='" + DEALERSHIP_ID + "' FOR UPDATE");
+      }
+      var executor = Executors.newFixedThreadPool(2);
+      try {
+        var first = executor.submit(() -> postWithKey(firstBody, key));
+        awaitWaiter("dealership%FOR UPDATE");
+        var second = executor.submit(() -> postWithKey(secondBody, key));
+        awaitWaiter("idempotency_record%ON CONFLICT");
+        lock.commit();
+        var a = first.get(15, TimeUnit.SECONDS);
+        var b = second.get(15, TimeUnit.SECONDS);
+        assertEquals(201, a.statusCode());
+        assertEquals(different ? 409 : 201, b.statusCode());
+        if (!different) {
+          assertEquals(a.body(), b.body());
+          assertEquals(a.headers().firstValue("location"), b.headers().firstValue("location"));
+        }
+        assertEquals(1, count("appointment"));
+        assertEquals(1, keyCount(key));
+      } finally {
+        executor.shutdownNow();
+      }
+    }
+  }
+
+  void awaitWaiter(String queryPattern) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    while (System.nanoTime() < deadline) {
+      try (var c = connection();
+          var statement =
+              c.prepareStatement(
+                  "SELECT count(*) FROM pg_stat_activity WHERE datname='scheduler' AND"
+                      + " wait_event_type='Lock' AND query LIKE ?")) {
+        statement.setString(1, "%" + queryPattern + "%");
+        try (var rows = statement.executeQuery()) {
+          rows.next();
+          if (rows.getInt(1) > 0) return;
+        }
+      }
+      Thread.sleep(50);
+    }
+    fail("Expected a database lock waiter for " + queryPattern);
+  }
+
+  @Test
+  void keyWaitTimeoutCanBeRetriedAfterRollback() throws Exception {
+    String key = UUID.randomUUID().toString();
+    sql(
+        "CREATE FUNCTION short_key_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM"
+            + " set_config('lock_timeout', '500ms', true); RETURN NEW; END $$");
+    sql(
+        "CREATE TRIGGER short_key_wait_trigger BEFORE INSERT ON idempotency_record FOR EACH ROW"
+            + " EXECUTE FUNCTION short_key_wait()");
+    try (Connection lock = connection()) {
+      lock.setAutoCommit(false);
+      try (var statement =
+          lock.prepareStatement(
+              "INSERT INTO idempotency_record(key, request_fingerprint, created_at) VALUES"
+                  + " (?::uuid, 'pending', now())")) {
+        statement.setString(1, key);
+        statement.executeUpdate();
+      }
+      assertEquals(
+          503, postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START), key).statusCode());
+      lock.rollback();
+    } finally {
+      sql("DROP TRIGGER short_key_wait_trigger ON idempotency_record");
+      sql("DROP FUNCTION short_key_wait()");
+    }
+    assertEquals(
+        201, postWithKey(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START), key).statusCode());
+    assertEquals(1, count("appointment"));
   }
 
   @Test

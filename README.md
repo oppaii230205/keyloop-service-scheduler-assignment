@@ -1,6 +1,6 @@
 # Service Scheduler
 
-Foundation work in progress. Booking endpoints are not implemented yet.
+Backend booking and retrieval are implemented. Observability and submission work remain in progress.
 
 ## Local setup
 
@@ -23,11 +23,11 @@ Run `.\mvnw.cmd test` with Docker running. Tests start an isolated PostgreSQL co
 
 On this development machine, `docker compose up -d --wait`, `.\mvnw.cmd -B -DskipTests package`, `.\mvnw.cmd spring-boot:run`, and `.\mvnw.cmd -q test` were run with Java 21. The integration suite exercised migrations, seed data, constraints and repeated migration against PostgreSQL 17.7 in Testcontainers. A separate Compose database restart preserved a committed appointment and idempotency record; the temporary verification records were then removed. Booking API, allocation and idempotency processing are not implemented in this foundation.
 
-## Interim booking API
+## Booking API
 
-This milestone is **not retry-safe**: idempotency keys and replay are not implemented yet. A retry after a lost response can create a second booking if more resources are available. Do not expose this unauthenticated service publicly. The final API contract in `docs/api-contract.md` describes the later idempotency change.
+The service requires a client-generated UUID `Idempotency-Key` for each new booking. Reuse the same key and request when retrying an uncertain response. Successful results are retained for the lifetime of the exercise data; failed attempts are not retained. Do not expose this unauthenticated service publicly.
 
-With the application running, submit a future service request (change the date if necessary):
+With the application running, submit a future request (change the date if necessary):
 
 ```powershell
 $booking = @{
@@ -37,10 +37,15 @@ $booking = @{
     serviceTypeId = '44444444-4444-4444-8444-444444444444'
     startTime = '2098-01-10T09:00:00+07:00'
 } | ConvertTo-Json
-$created = Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/api/v1/appointments' -ContentType 'application/json' -Body $booking
+$headers = @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+$created = Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/api/v1/appointments' -Headers $headers -ContentType 'application/json' -Body $booking
+$replayed = Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/api/v1/appointments' -Headers $headers -ContentType 'application/json' -Body $booking
+$created.id -eq $replayed.id
 Invoke-RestMethod -Uri "http://localhost:8080/api/v1/appointments/$($created.id)"
 ```
 
-The create response is `201` and includes a `Location` header. A conflicting request returns `409`. Timestamps require an explicit offset and at most microsecond precision. Test the service with `.\mvnw.cmd test`; Docker must be running.
+A successful retry returns the original `201`, Location, and body. Changing booking details under a previously successful key returns `409`. A temporary lock-wait failure returns `503`; retry using the same key. Timestamps require an explicit offset and at most microsecond precision. See [API contract](docs/api-contract.md) for details.
 
-The interim booking change was verified with `.\mvnw.cmd -q test` on Java 21: 6 API integration tests and 4 schema integration tests passed against PostgreSQL 17.7. The API tests include controlled contention on a held dealership lock for one and two resource pairs and a forced database insertion failure. The example above was also run against the local Compose database; its temporary appointment was removed afterward.
+## Idempotency verification
+
+The full suite was run with `.\mvnw.cmd -q test` on Java 21: 13 API integration tests and 4 schema tests passed against PostgreSQL 17.7. These include concurrent same-key claims, a lock timeout followed by retry, and rollback after appointment insertion. The documented create, replay and retrieval example was also run against the local Compose database; its temporary records were removed.

@@ -32,4 +32,21 @@ public class ApiErrors {
     return ResponseEntity.internalServerError()
         .body(new Error("INTERNAL_ERROR", "The request could not be processed."));
   }
+
+  @ExceptionHandler(org.springframework.dao.DataAccessException.class)
+  ResponseEntity<Error> database(org.springframework.dao.DataAccessException exception) {
+    for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SQLException sql
+          && ("55P03".equals(sql.getSQLState()) || "57014".equals(sql.getSQLState()))) {
+        return ResponseEntity.status(503)
+            .body(
+                new Error(
+                    "BOOKING_TEMPORARILY_UNAVAILABLE",
+                    "The booking could not be processed. Please retry using the same idempotency"
+                        + " key."));
+      }
+    }
+    return ResponseEntity.internalServerError()
+        .body(new Error("INTERNAL_ERROR", "The request could not be processed."));
+  }
 }
