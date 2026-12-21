@@ -52,6 +52,6 @@ If A rolls back, its claim disappears and B's insert can succeed. If A commits, 
 - If the connection is lost around commit, the outcome may be unknown. Do not report success without a confirmed commit. A same-key retry replays the result if committed or starts a new attempt if not.
 - Keep acquisition order key then dealership, and return success only after the transactional service call commits. Avoid external calls inside the transaction.
 
-## Verification plan
+## Verification
 
-Use real PostgreSQL integration tests with controlled synchronization: overlap boundaries and each exclusion constraint; same-dealership competing bookings with one and two resource pairs; a successful replay; changed request under an existing key; concurrent same-key requests; rollback after appointment insert and retry after rollback; persistence after restart; and a bounded lock-wait failure. Confirm API status, Location, appointment identity and current representation on retry. Unit-test normalization, qualification, duration and validation. Record actual commands and results when implemented; these tests are not yet complete.
+PostgreSQL integration tests cover overlap boundaries, exclusion constraints, concurrent booking and key claims, retry behavior, rollback, and a lock-wait failure. A separate manual check verified persisted records after a Compose database restart with its volume retained. The [README](../README.md#run-the-tests) records the command and latest results; these checks do not prove every possible network or commit failure.

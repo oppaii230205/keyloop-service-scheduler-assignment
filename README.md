@@ -97,11 +97,11 @@ With Docker running:
 .\mvnw.cmd test
 ```
 
-The integration tests start isolated PostgreSQL containers through Testcontainers; they do not use or delete the Compose development database. The suite covers schema constraints, booking and retrieval, qualification and interval rules, concurrent resource allocation, idempotency replay and contention, rollback, and observability. The latest recorded run passed **15 API integration tests and 4 schema tests** against PostgreSQL 17.7. A separate manual check verified persistence across a Compose database restart with its volume retained.
+The integration tests start isolated PostgreSQL containers through Testcontainers; they do not use or delete the Compose development database. The suite covers schema constraints, booking and retrieval, qualification and interval rules, concurrent resource allocation, idempotency replay and contention, rollback, and observability. The latest recorded run passed **17 API integration tests and 4 schema tests** against PostgreSQL 17.7. A separate manual check verified persistence across a Compose database restart with its volume retained.
 
 ## Inspect observability signals
 
-Booking requests emit a JSON console event named `booking.completed` with an outcome, duration, and server-generated correlation ID. The response includes the same ID in `X-Correlation-Id`; a retry gets its own request ID. The booking event does not deliberately include request bodies, customer details, VINs, or raw idempotency keys.
+Booking requests emit a JSON console event named `booking.completed` with an outcome, duration, and server-generated correlation ID. The response includes the same ID in `X-Correlation-Id`; a retry gets its own request ID. The booking event does not deliberately include request bodies, customer details, VINs, or raw idempotency keys. Unexpected failures also emit a `request.failed` event with the correlation ID and exception type, without exception messages or stack traces.
 
 After running the create, retry, and conflict examples, inspect the application console and query:
 

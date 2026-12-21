@@ -16,14 +16,51 @@ import org.junit.jupiter.api.*;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.DockerImageName;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(BookingApiIntegrationTest.TestClockConfiguration.class)
 class BookingApiIntegrationTest {
+  @TestConfiguration
+  static class TestClockConfiguration {
+    @Bean
+    @Primary
+    AdjustableClock testClock() {
+      return new AdjustableClock();
+    }
+  }
+
+  static class AdjustableClock extends Clock {
+    private volatile Duration offset = Duration.ZERO;
+
+    void setOffset(Duration value) {
+      offset = value;
+    }
+
+    @Override
+    public ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zone) {
+      return Clock.offset(Clock.system(zone), offset);
+    }
+
+    @Override
+    public Instant instant() {
+      return Instant.now().plus(offset);
+    }
+  }
+
   static final GenericContainer<?> db;
 
   static {
@@ -58,6 +95,7 @@ class BookingApiIntegrationTest {
 
   @LocalServerPort int port;
   @Autowired MeterRegistry metrics;
+  @Autowired AdjustableClock clock;
   static final String CUSTOMER_ID = "11111111-1111-4111-8111-111111111111",
       VEHICLE_ID = "22222222-2222-4222-8222-222222222222",
       DEALERSHIP_ID = "33333333-3333-4333-8333-333333333333",
@@ -77,6 +115,7 @@ class BookingApiIntegrationTest {
 
   @BeforeEach
   void reset() throws Exception {
+    clock.setOffset(Duration.ZERO);
     sql("DELETE FROM idempotency_record");
     sql("DELETE FROM appointment");
     sql(
@@ -124,6 +163,22 @@ class BookingApiIntegrationTest {
   static final String REQUESTED_START = "2099-01-01T09:00:00Z";
 
   @Test
+  void unknownRouteAndUnsupportedMethodReturnClientErrors() throws Exception {
+    var missing = get("/no-such-route");
+    assertEquals(404, missing.statusCode());
+    assertTrue(missing.body().contains("NOT_FOUND"));
+    var unsupported =
+        client.send(
+            HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/appointments"))
+                .PUT(HttpRequest.BodyPublishers.noBody())
+                .build(),
+            HttpResponse.BodyHandlers.ofString());
+    assertEquals(405, unsupported.statusCode());
+    assertTrue(unsupported.body().contains("METHOD_NOT_ALLOWED"));
+    assertTrue(unsupported.headers().firstValue("Allow").orElse("").contains("POST"));
+  }
+
+  @Test
   void createRetrieveAndBoundaries() throws Exception {
     var first = post(json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START));
     assertEquals(201, first.statusCode(), first.body());
@@ -166,6 +221,47 @@ class BookingApiIntegrationTest {
       sql(
           "INSERT INTO technician_qualification VALUES"
               + " ('55555555-5555-4555-8555-555555555555','77777777-7777-4777-8777-777777777777')");
+    }
+  }
+
+  @Test
+  void unexpectedErrorsHaveSafeCorrelatedDiagnostics() throws Exception {
+    Logger logger = (Logger) LoggerFactory.getLogger(ApiErrors.class);
+    ListAppender<ILoggingEvent> events = new ListAppender<>();
+    events.start();
+    logger.addAppender(events);
+    String key = UUID.randomUUID().toString();
+    String body = json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START);
+    sql(
+        "CREATE FUNCTION diagnostic_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE"
+            + " EXCEPTION 'private-sentinel'; END $$");
+    sql(
+        "CREATE TRIGGER diagnostic_failure_trigger BEFORE INSERT ON appointment FOR EACH ROW"
+            + " EXECUTE FUNCTION diagnostic_failure()");
+    try {
+      var response = postWithKey(body, key);
+      assertEquals(500, response.statusCode());
+      String correlation = response.headers().firstValue("X-Correlation-Id").orElseThrow();
+      assertFalse(response.body().contains("private-sentinel"));
+      assertEquals(1, events.list.size());
+      var event = events.list.getFirst();
+      assertEquals("request.failed", event.getFormattedMessage());
+      assertTrue(
+          event.getKeyValuePairs().stream()
+              .anyMatch(
+                  pair -> pair.key.equals("correlationId") && pair.value.equals(correlation)));
+      assertTrue(
+          event.getKeyValuePairs().stream().anyMatch(pair -> pair.key.equals("exceptionType")));
+      String logged = event.getFormattedMessage() + event.getKeyValuePairs();
+      assertFalse(logged.contains("private-sentinel"));
+      assertFalse(logged.contains(key));
+      assertFalse(logged.contains(body));
+      assertNull(event.getThrowableProxy());
+    } finally {
+      logger.detachAppender(events);
+      events.stop();
+      sql("DROP TRIGGER diagnostic_failure_trigger ON appointment");
+      sql("DROP FUNCTION diagnostic_failure()");
     }
   }
 
@@ -236,13 +332,12 @@ class BookingApiIntegrationTest {
   @Test
   void replayStillWorksAfterRequestedTimeHasPassed() throws Exception {
     String key = UUID.randomUUID().toString();
-    Instant start = Instant.now().plusSeconds(5).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    Instant start =
+        Instant.now().plus(Duration.ofDays(1)).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     String body = json(CUSTOMER_ID, SERVICE_TYPE_ID, start.toString());
     var original = postWithKey(body, key);
     assertEquals(201, original.statusCode());
-    while (!Instant.now().isAfter(start)) {
-      Thread.sleep(50);
-    }
+    clock.setOffset(Duration.ofDays(2));
     var replay = postWithKey(body, key);
     assertEquals(201, replay.statusCode());
     assertEquals(original.body(), replay.body());

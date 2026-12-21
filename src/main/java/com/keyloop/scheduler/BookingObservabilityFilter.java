@@ -14,6 +14,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 @Component
 public class BookingObservabilityFilter extends OncePerRequestFilter {
+  public static final String CORRELATION_ID =
+      BookingObservabilityFilter.class.getName() + ".correlationId";
   public static final String OUTCOME = BookingObservabilityFilter.class.getName() + ".outcome";
   private static final Logger LOG = LoggerFactory.getLogger(BookingObservabilityFilter.class);
   private final MeterRegistry metrics;
@@ -28,6 +30,7 @@ public class BookingObservabilityFilter extends OncePerRequestFilter {
       throws ServletException, IOException {
     String correlationId = UUID.randomUUID().toString();
     response.setHeader("X-Correlation-Id", correlationId);
+    request.setAttribute(CORRELATION_ID, correlationId);
     boolean booking =
         "POST".equals(request.getMethod())
             && "/api/v1/appointments".equals(request.getRequestURI());

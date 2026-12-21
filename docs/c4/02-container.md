@@ -54,13 +54,13 @@ sequenceDiagram
     end
 ```
 
-A reused key with a different request is rejected. A successful appointment and its replay record must commit atomically. Validation failures and capacity conflicts are not retained in the current proposal. Exact concurrency and error handling require implementation and integration tests; the diagram does not claim they are already verified.
+A reused key with a different request is rejected. A successful appointment and its replay record must commit atomically. Validation failures and capacity conflicts are not retained. PostgreSQL integration tests exercise concurrent booking and key claims, rollback, and timeout behavior; see the [README](../../README.md#run-the-tests) for the latest results.
 
 ## Dealership-level locking
 
 Under PostgreSQL READ COMMITTED, every reservation writer must lock the relevant dealership row before checking availability and retain the lock until commit or rollback. Subsequent availability queries can then see the prior lock holder's committed appointment. Booking transactions for the same dealership serialize; different dealerships can proceed independently. A writer bypassing the protocol is not protected by it.
 
-Technicians and bays belong to a dealership. The system prevents overlapping confirmed bookings for those resources; preventing overlapping bookings for the same vehicle at different dealerships is outside the agreed scope. PostgreSQL exclusion constraints will provide defense in depth for technician and bay overlap.
+Technicians and bays belong to a dealership. The system prevents overlapping confirmed bookings for those resources; preventing overlapping bookings for the same vehicle at different dealerships is outside the agreed scope. PostgreSQL exclusion constraints provide defense in depth for technician and bay overlap.
 
 ## Trade-offs
 

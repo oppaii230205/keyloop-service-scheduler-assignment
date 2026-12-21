@@ -1,6 +1,6 @@
 # Database schema and constraints
 
-Status: proposed logical schema; migrations and database behavior must be implemented and tested. PostgreSQL is the source of durable booking and idempotency state. IDs are UUIDs; timestamps are `timestamptz`.
+Status: implemented through versioned migrations and verified by PostgreSQL integration tests; see the README for commands and scope. PostgreSQL is the source of durable booking and idempotency state. IDs are UUIDs; timestamps are `timestamptz`.
 
 ```mermaid
 erDiagram

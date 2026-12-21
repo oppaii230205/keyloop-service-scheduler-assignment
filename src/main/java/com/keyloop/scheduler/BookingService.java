@@ -10,10 +10,13 @@ import org.springframework.transaction.annotation.Transactional;
 public class BookingService {
   private final BookingRepository repository;
   private final IdempotencyRepository idempotency;
+  private final Clock clock;
 
-  public BookingService(BookingRepository repository, IdempotencyRepository idempotency) {
+  public BookingService(
+      BookingRepository repository, IdempotencyRepository idempotency, Clock clock) {
     this.repository = repository;
     this.idempotency = idempotency;
+    this.clock = clock;
   }
 
   @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -33,7 +36,7 @@ public class BookingService {
     repository.lockDealership(dealership);
     repository.validateCustomerAndVehicle(customer, vehicle);
     int durationMinutes = repository.findServiceDuration(service);
-    if (!start.isAfter(Instant.now()))
+    if (!start.isAfter(clock.instant()))
       throw new BookingException(
           422, "START_TIME_IN_PAST", "The start time must be in the future.");
     Instant end = start.plusSeconds(durationMinutes * 60L);
@@ -47,7 +50,7 @@ public class BookingService {
           "CAPACITY_UNAVAILABLE",
           "No suitable technician and service bay are available for the requested time.");
     UUID id = UUID.randomUUID();
-    Instant created = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    Instant created = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     Appointment appointment =
         new Appointment(
             id,
