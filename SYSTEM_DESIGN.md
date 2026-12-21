@@ -2,7 +2,7 @@
 
 **Scenario A — Ownership | Backend service | Nguyen Hung Thinh**
 
-This document presents the design for the Keyloop technical assessment. The design is agreed in principle; implementation and verification are still to follow. Detailed API, schema, transaction, and C4 documents are linked at the end.
+This document describes the implemented backend for the Keyloop technical assessment, its assumptions, and the checks performed. Detailed API, schema, transaction, and C4 documents are linked at the end.
 
 ## 1. Problem and scope
 
@@ -38,7 +38,7 @@ flowchart LR
     App -->|"Confirmations and errors"| Client
 ```
 
-The booking client could eventually be a customer website or a dealership staff tool. For the assessment, it is represented by a test harness or documented HTTP requests.
+The booking client could eventually be a customer website or a dealership staff tool. For the assessment, it is represented by documented HTTP requests in the [README](README.md).
 
 | Component | Responsibility |
 | --- | --- |
@@ -55,12 +55,14 @@ These are logical responsibilities inside one Spring Boot application, not separ
 
 | Technology | Why it fits |
 | --- | --- |
-| **Java and Spring Boot** | A familiar backend stack for a maintainable REST service, validation, and transaction management. |
+| **Java 21 and Spring Boot 4.1.4** | Provide the REST service, validation, and transaction management in a familiar backend stack. |
 | **PostgreSQL** | Provides durable relational storage, foreign keys, transactions, row locking, and range-based exclusion constraints. |
 | **HTTP client and documented examples** | Give the reviewer a simple way to exercise the API without building a full frontend. |
-| **Database migrations and repeatable seed data** | Make schema setup and the demonstration reproducible. The exact migration tool and library versions will be chosen during implementation. |
+| **Flyway and seed data** | Apply versioned schema migrations and create repeatable demonstration data. |
+| **Docker Compose and Testcontainers** | Run PostgreSQL locally and exercise the integration suite against isolated PostgreSQL instances. |
+| **Actuator and Micrometer** | Expose locally inspectable request and booking outcome metrics. |
 
-A single application keeps the booking transaction easy to understand and deploy. A containerized database is a possible local setup; the final development setup will be documented after it has been verified.
+A single application keeps the booking transaction easy to understand and deploy. Docker Compose runs the local PostgreSQL database; setup commands are in the [README](README.md).
 
 ## 3. Booking flow
 
@@ -76,7 +78,7 @@ sequenceDiagram
     App->>DB: Lock dealership row
     App->>DB: Validate data and find available resources
     alt Qualified technician and bay available
-        App->>DB: Save appointment and replay result
+        App->>DB: Save appointment and key mapping
         App->>DB: Commit transaction
         App-->>Client: Return confirmed appointment
     else Booking cannot be confirmed
@@ -153,30 +155,24 @@ Errors use a stable code and a readable message. A temporary database or lock-wa
 | Concern | Design approach |
 | --- | --- |
 | **Reliability** | Keep key claim, appointment, and successful replay result in one transaction. Roll back unsuccessful attempts and do not confirm before commit. A same-key retry resolves an uncertain response. |
-| **Performance and scalability** | Keep transactions short, avoid external calls while holding locks, and index allocation queries based on measured query plans. Stateless application instances can share PostgreSQL, while per-dealership locking limits concurrency within a busy dealership. |
+| **Performance and scalability** | Keep transactions short, avoid external calls while holding locks, and assess allocation queries and indexes with representative workloads before scaling. Stateless application instances can share PostgreSQL, while per-dealership locking limits concurrency within a busy dealership. |
 | **Maintainability** | Separate HTTP mapping, booking coordination, allocation, and persistence concerns. Use migrations and seed data; keep the initial deployment as one service. |
 
 Database outages and lock timeouts must not result in a false confirmation. If the connection is lost around commit, the result can be uncertain; the client can retry using the same key. Production authentication, authorization, tenant isolation, secret management, backup, and retention require further design before public deployment.
 
-### Observability strategy
+### Observability
 
-The aim is to investigate an individual booking, distinguish normal capacity conflicts from system failures, and notice slow operations. The planned signals are:
+The service emits a structured JSON `booking.completed` event for each booking request, with a server-generated correlation ID, outcome, and duration. The response includes the ID in `X-Correlation-Id`; a retry receives a new request ID. The event does not deliberately include raw request bodies, customer details, VINs, or idempotency keys.
 
-- **Structured logs:** record a request correlation ID, operation, outcome, and duration. Record safe diagnostic context for unexpected failures without returning internal details to callers. Do not log customer names, contact details, VINs, raw request bodies, or raw idempotency keys.
-- **Metrics:** track request counts and latency, booking successes and capacity conflicts, idempotency replays and key conflicts, and unexpected or database and lock-wait failures where measurable. Use bounded labels such as operation and outcome; do not use customer, appointment, or key values as metric labels.
-- **Correlation and tracing:** attach a correlation ID to the events for one HTTP request. A retry has its own request ID. Distributed tracing across services and a tracing backend are future options; they are not required for this single-service exercise.
+Micrometer and Actuator expose `scheduler.booking.outcomes` and HTTP request counts and latency. The outcome counter distinguishes new bookings, replays, capacity and key conflicts, invalid requests, temporary failures, and unexpected errors. A new booking is counted after the transactional service call returns, so a failed commit is not counted as a creation. Metric labels do not include customer or request IDs. The [README](README.md#inspect-observability-signals) shows how to inspect the signals.
 
-During implementation I will document how to inspect the signals locally and demonstrate a successful booking and a capacity conflict in the logs or metrics. I will verify the distinction between expected conflicts and unexpected failures, and report only telemetry that is actually implemented and checked.
+The correlation ID is currently attached to the booking completion event, not propagated automatically to deeper service logs. Unexpected failures are classified, but the event does not capture their underlying cause. Distributed tracing, dashboards, and an external metrics backend are not configured. Actuator endpoints are unauthenticated in the local setup and must be restricted or disabled for production.
 
-### Verification plan
+### Verification performed
 
-The following checks are planned, not yet completed:
+The latest recorded run of `.\mvnw.cmd -q test` with Java 21 passed **15 API integration tests and 4 schema integration tests** against isolated PostgreSQL 17.7 containers. The tests cover persisted bookings and retrieval, time boundaries, qualification, relationship and overlap constraints, rollback, idempotency, and observability. Controlled concurrency tests exercise competing booking requests and same-key claims against PostgreSQL.
 
-- Unit tests for duration, time boundaries, qualification, validation, and request normalization.
-- PostgreSQL integration tests for persistence, relationship constraints, each overlap constraint, and transaction rollback.
-- Controlled concurrent requests: one eligible resource pair permits only one overlapping booking; two eligible pairs permit both requests to succeed with different resources.
-- Idempotency tests for replay, changed request under the same key, concurrent identical requests, and retry after rollback.
-- An end-to-end run using the documented setup and example requests, including a restart to verify persistence.
+A separate local run exercised the documented booking, retrieval, retry, conflict, and metrics flow. A manual Compose database restart preserved a committed appointment and idempotency record with the volume retained; temporary verification data was removed afterward. These checks support the scenarios exercised, not every possible network or production failure. Commands and setup details are in the [README](README.md).
 
 ## 6. How I used GenAI during design
 
@@ -188,7 +184,7 @@ I used follow-up questions to challenge the design rather than accept the first 
 
 I also pointed out a Mermaid diagram that did not render. The assistant identified a semicolon in a sequence message as the likely syntax issue, provided a corrected version, and updated the repository after I requested it. This reinforced the need to check AI-generated artifacts rather than assume they work.
 
-The design and its supporting documents record these decisions. Database concurrency behavior, API behavior, and implementation quality remain to be validated with the tests above; I do not claim those tests have already passed. I will review the resulting implementation and record actual verification and refinements in the README's AI collaboration narrative.
+The design and supporting documents record these decisions. During implementation, I reviewed the generated booking code, asked for a readability refactor, and chose to simplify idempotency replay to return the current appointment representation. The assistant ran the checks described above; the [AI Collaboration Narrative](README.md#ai-collaboration-narrative) describes the process and its limits.
 
 ## 7. Supporting design documents
 
