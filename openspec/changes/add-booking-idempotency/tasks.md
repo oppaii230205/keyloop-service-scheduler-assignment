@@ -3,7 +3,7 @@
 ## 1. Key and transactional claim
 
 - [x] 1.1 Require a UUID header and normalize booking fingerprints; verify invalid keys, changed details and equivalent timestamp offsets through API tests.
-- [x] 1.2 Implement atomic key claim and successful replay within the existing booking transaction; verify original status, Location and body are returned after retry, including after the requested start has passed.
+- [x] 1.2 Implement atomic key claim and successful replay within the existing booking transaction; verify the same appointment and Location are returned after retry, including after the requested start has passed and after the appointment representation changes.
 
 ## 2. Failure and concurrency
 

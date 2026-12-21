@@ -28,19 +28,17 @@ public class IdempotencyRepository {
         .isEmpty();
   }
 
-  public BookingResult replay(UUID key, String fingerprint) {
+  public UUID findAppointmentId(UUID key, String fingerprint) {
     var records =
         jdbc.query(
             """
-            SELECT request_fingerprint, appointment_id, response_status, response_body
+            SELECT request_fingerprint, appointment_id
             FROM idempotency_record WHERE key = ?
             """,
             (row, index) ->
                 new StoredResult(
                     row.getString("request_fingerprint"),
-                    row.getObject("appointment_id", UUID.class),
-                    (Integer) row.getObject("response_status"),
-                    row.getString("response_body")),
+                    row.getObject("appointment_id", UUID.class)),
             key);
     if (records.isEmpty())
       throw new IllegalStateException("Committed idempotency record was not found");
@@ -50,22 +48,17 @@ public class IdempotencyRepository {
           409,
           "IDEMPOTENCY_KEY_REUSED",
           "This idempotency key was already used for a different booking request.");
-    if (record.appointmentId() == null || record.status() == null || record.body() == null)
+    if (record.appointmentId() == null)
       throw new IllegalStateException("Idempotency record is incomplete");
-    return new BookingResult(record.status(), record.appointmentId(), record.body());
+    return record.appointmentId();
   }
 
-  public void complete(UUID key, Appointment appointment, String body) {
+  public void complete(UUID key, UUID appointmentId) {
     int updated =
         jdbc.update(
-            "UPDATE idempotency_record SET appointment_id=?, response_status=201, response_body=?"
-                + " WHERE key=?",
-            appointment.id(),
-            body,
-            key);
+            "UPDATE idempotency_record SET appointment_id=? WHERE key=?", appointmentId, key);
     if (updated != 1) throw new IllegalStateException("Could not complete idempotency record");
   }
 
-  private record StoredResult(
-      String fingerprint, UUID appointmentId, Integer status, String body) {}
+  private record StoredResult(String fingerprint, UUID appointmentId) {}
 }

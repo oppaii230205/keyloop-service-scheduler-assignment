@@ -99,7 +99,7 @@ PostgreSQL exclusion constraints also reject overlapping appointments for the sa
 
 ### Safe retries
 
-A client sends a UUID `Idempotency-Key` for each intended booking operation. If a response is lost after commit, retrying the same request with the same key returns the original `201`, appointment body, and `Location`. Reusing a committed key with different normalized booking details returns a conflict. Equivalent timestamp offsets are compared as the same instant.
+A client sends a UUID `Idempotency-Key` for each intended booking operation. If a response is lost after commit, retrying the same request with the same key returns `201`, the same appointment `Location`, and the appointment’s current representation; it does not guarantee the original JSON body. Reusing a committed key with different normalized booking details returns a conflict. Equivalent timestamp offsets are compared as the same instant.
 
 The key is claimed inside the booking transaction. A unique constraint coordinates concurrent requests using the same key: the second insert waits for the first transaction, then either reads the committed result or claims the key if the first transaction rolled back. Successful results are kept for the lifetime of the exercise data. Failed attempts are not retained, so a later retry is evaluated again. A production system would need an explicit retention policy.
 
@@ -135,7 +135,7 @@ erDiagram
 | `technician_qualification` | Technician and qualification IDs. Their combination is unique. |
 | `service_type` | ID, name, positive duration, and required qualification ID. |
 | `appointment` | ID, customer, vehicle, dealership, service type, technician and bay IDs, plus start, end, and creation time. |
-| `idempotency_record` | Key, normalized request fingerprint, appointment ID, successful response status and body, and creation time. |
+| `idempotency_record` | Key, normalized request fingerprint, appointment ID, and creation time. |
 
 An appointment stores both start and end, preserving the booked interval if the service duration changes later. The idempotency claim is initially incomplete within its transaction; it is completed before a successful commit and rolled back if booking fails.
 

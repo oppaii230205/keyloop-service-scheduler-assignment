@@ -14,19 +14,19 @@ The system SHALL require a valid UUID idempotency key for appointment creation.
 - **THEN** the system returns 400 and creates no appointment.
 
 ### Requirement: Successful requests are replayed
-The system SHALL return the original successful status, Location and body for a retry with the same key and equivalent booking details.
+The system SHALL return 201, the same appointment Location, and the current appointment representation for a retry with the same key and equivalent booking details.
 
 #### Scenario: Response lost after commit
 - **WHEN** a successfully committed request is retried with the same key and equivalent details
-- **THEN** the original confirmation is returned and no additional appointment is created.
+- **THEN** the same appointment is returned and no additional appointment is created.
 
 #### Scenario: Equivalent timestamp offset
 - **WHEN** a retry expresses the same start instant with a different offset
-- **THEN** the request is treated as equivalent and the original response is returned.
+- **THEN** the request is treated as equivalent and the same appointment is returned.
 
 #### Scenario: Start has passed after success
 - **WHEN** a successful booking is retried after its start time
-- **THEN** the original response is replayed.
+- **THEN** the same appointment is returned.
 
 ### Requirement: Key reuse with different details is rejected
 The system SHALL reject a committed successful key reused for different normalized booking details.

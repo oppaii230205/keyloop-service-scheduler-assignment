@@ -37,9 +37,9 @@ sequenceDiagram
     App->>App: Validate request format
     App->>DB: Begin transaction and claim or inspect key
     alt Existing success with matching request
-        DB-->>App: Stored response
+        DB-->>App: Stored appointment ID
         App->>DB: End transaction
-        App-->>Client: Replay confirmation
+        App-->>Client: Return current appointment
     else New booking attempt
         App->>DB: Lock dealership row
         App->>DB: Validate data and check resource availability

@@ -211,6 +211,22 @@ class BookingApiIntegrationTest {
   }
 
   @Test
+  void replayReturnsCurrentAppointmentRepresentation() throws Exception {
+    String key = UUID.randomUUID().toString();
+    String body = json(CUSTOMER_ID, SERVICE_TYPE_ID, REQUESTED_START);
+    var original = postWithKey(body, key);
+    assertEquals(201, original.statusCode());
+    sql("UPDATE appointment SET ends_at = ends_at + interval '30 minutes'");
+    var replay = postWithKey(body, key);
+    assertEquals(201, replay.statusCode());
+    assertEquals(
+        original.headers().firstValue("location"), replay.headers().firstValue("location"));
+    assertNotEquals(original.body(), replay.body());
+    assertEquals(get(replay.headers().firstValue("location").orElseThrow()).body(), replay.body());
+    assertEquals(1, count("appointment"));
+  }
+
+  @Test
   void replayStillWorksAfterRequestedTimeHasPassed() throws Exception {
     String key = UUID.randomUUID().toString();
     Instant start = Instant.now().plusSeconds(5).truncatedTo(java.time.temporal.ChronoUnit.MICROS);

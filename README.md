@@ -44,8 +44,10 @@ $created.id -eq $replayed.id
 Invoke-RestMethod -Uri "http://localhost:8080/api/v1/appointments/$($created.id)"
 ```
 
-A successful retry returns the original `201`, Location, and body. Changing booking details under a previously successful key returns `409`. A temporary lock-wait failure returns `503`; retry using the same key. Timestamps require an explicit offset and at most microsecond precision. See [API contract](docs/api-contract.md) for details.
+A successful retry returns `201`, the same appointment Location, and its current representation. The JSON body is not guaranteed to be identical to the original response. Changing booking details under a previously successful key returns `409`. A temporary lock-wait failure returns `503`; retry using the same key. Timestamps require an explicit offset and at most microsecond precision. See [API contract](docs/api-contract.md) for details.
 
 ## Idempotency verification
 
 The full suite was run with `.\mvnw.cmd -q test` on Java 21: 13 API integration tests and 4 schema tests passed against PostgreSQL 17.7. These include concurrent same-key claims, a lock timeout followed by retry, and rollback after appointment insertion. The documented create, replay and retrieval example was also run against the local Compose database; its temporary records were removed.
+
+After changing the replay contract to return the current appointment representation, the PostgreSQL integration suite was rerun, including a test that changes the appointment and verifies the retry returns its updated representation.
