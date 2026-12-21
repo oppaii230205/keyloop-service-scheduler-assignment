@@ -182,8 +182,6 @@ I asked for a business workflow before designing the system, then worked through
 
 I used follow-up questions to challenge the design rather than accept the first answer. For example, I asked how resource-level locking compared with dealership-level locking, then chose the latter for its simpler correctness model. I also questioned whether idempotency was necessary if a booking already occupied resources. The discussion identified a concrete counterexample: a retry could allocate a second technician and bay if the dealership still had capacity. I chose to retain idempotency and asked how PostgreSQL coordinates two simultaneous claims for the same key.
 
-I also pointed out a Mermaid diagram that did not render. The assistant identified a semicolon in a sequence message as the likely syntax issue, provided a corrected version, and updated the repository after I requested it. This reinforced the need to check AI-generated artifacts rather than assume they work.
-
 The design and supporting documents record these decisions. During implementation, I reviewed the generated booking code, asked for a readability refactor, and chose to simplify idempotency replay to return the current appointment representation. The assistant ran the checks described above; the [AI Collaboration Narrative](README.md#ai-collaboration-narrative) describes the process and its limits.
 
 ## 7. Supporting design documents
