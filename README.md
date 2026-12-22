@@ -93,6 +93,8 @@ A client should reuse the same key when retrying an uncertain operation. Success
 
 Import the [Postman collection](postman/Keyloop-Service-Scheduler.postman_collection.json) to run booking, retry, validation, and observability cases. The [Postman guide](postman/README.md) explains request order, persistent test data, optional fixtures, and concurrency-test limitations.
 
+The collection exercises the running API and PostgreSQL end to end: inspect the responses and **Test Results** in Postman as you run it. The main collection creates two persistent appointments. An optional collection covers additional cases using explicitly loaded fixture data. These sequential HTTP checks complement the automated concurrency and failure tests; they do not replace them.
+
 ## Run the tests
 
 With Docker running:
@@ -105,16 +107,44 @@ The integration tests start isolated PostgreSQL containers through Testcontainer
 
 ## Inspect observability signals
 
-Booking requests emit a JSON console event named `booking.completed` with an outcome, duration, and server-generated correlation ID. The response includes the same ID in `X-Correlation-Id`; a retry gets its own request ID. The booking event does not deliberately include request bodies, customer details, VINs, or raw idempotency keys. Unexpected failures also emit a `request.failed` event with the correlation ID and exception type, without exception messages or stack traces.
+Start the application, then run the create, retry, and conflict examples above or the corresponding Postman requests. The metrics endpoints return aggregate measurements; use the application console to inspect an individual booking request.
 
-After running the create, retry, and conflict examples, inspect the application console and query:
+### Booking outcome counters
 
-```powershell
-Invoke-RestMethod 'http://localhost:8080/actuator/metrics/scheduler.booking.outcomes'
-Invoke-RestMethod 'http://localhost:8080/actuator/metrics/http.server.requests'
+Open the following URL in a browser or send a GET request in Postman:
+
+```text
+http://localhost:8080/actuator/metrics/scheduler.booking.outcomes
 ```
 
-Outcome labels distinguish `created`, `replay`, `capacity_conflict`, `key_conflict`, `invalid_request`, `temporary_failure`, and `unexpected_error`. Counters are process-local and reset on restart. Distributed tracing, dashboards, and an external metrics backend are not configured.
+`measurements` reports the total `COUNT` across outcomes. `availableTags` lists outcomes observed so far; it does not show a separate count for each. Filter by a tag to inspect an individual outcome:
+
+```text
+http://localhost:8080/actuator/metrics/scheduler.booking.outcomes?tag=outcome:created
+http://localhost:8080/actuator/metrics/scheduler.booking.outcomes?tag=outcome:replay
+http://localhost:8080/actuator/metrics/scheduler.booking.outcomes?tag=outcome:capacity_conflict
+```
+
+For example, check the `replay` count, resend a successful booking with the same key and body, and check again: the count increases by one without creating a new appointment. Other possible outcomes are `key_conflict`, `invalid_request`, `temporary_failure`, and `unexpected_error`. A counter is created only after that outcome occurs, so a query for an unseen outcome may return `404`.
+
+### HTTP request counts and latency
+
+Inspect `http://localhost:8080/actuator/metrics/http.server.requests` for measurements across HTTP requests. `COUNT` is the number recorded, `TOTAL_TIME` is their combined duration in seconds, and `MAX` is the maximum duration in the timer's current measurement window. Divide `TOTAL_TIME` by `COUNT` for the average duration. The available tags list observed values, not individual counts.
+
+Filter by multiple tags to narrow the results, for example:
+
+```text
+http://localhost:8080/actuator/metrics/http.server.requests?tag=method:POST&tag=uri:/api/v1/appointments&tag=status:201
+http://localhost:8080/actuator/metrics/http.server.requests?tag=method:POST&tag=uri:/api/v1/appointments&tag=status:409
+```
+
+The URI tag uses route templates such as `/api/v1/appointments/{id}` to group requests rather than exposing individual IDs. Actuator requests are HTTP requests too, so inspecting metrics can itself affect subsequent HTTP counts.
+
+### Follow a booking in the logs
+
+After sending a booking request, copy its `X-Correlation-Id` response header and search for it in the terminal or IDE console where the application is running. The JSON `booking.completed` event includes that ID, the outcome, and `durationMs`. A retry has a new correlation ID because it is a separate request. The event does not deliberately include request bodies, customer details, VINs, or raw idempotency keys. Unexpected failures also emit a `request.failed` event with the correlation ID and exception type, without exception messages or stack traces.
+
+Metrics are process-local and reset when the application restarts. Distributed tracing, dashboards, and an external metrics backend are not configured.
 
 **Local-use boundary:** The API and Actuator health and metrics endpoints have no authentication in this exercise. Restrict or disable access before any production deployment.
 
@@ -126,6 +156,6 @@ I directed the work through small OpenSpec changes: foundation, core booking, id
 
 I reviewed the generated code as well as the design. When the first booking implementation was difficult to read, I asked for a refactor; the assistant separated database queries from the booking service and reran the PostgreSQL suite. I later questioned why replay required a JSON string and a `BookingResult`. After comparing alternatives, I chose to store the appointment ID and return the current appointment representation, and asked the assistant to update the code, tests, and contract consistently.
 
-Verification was part of the collaboration, not an assumption that generated code was correct. The assistant ran the integration suite and exercised the documented API flow. Early checks exposed a PostgreSQL time-zone startup failure and a test-fixture isolation issue; the assistant corrected them and reran the checks. Controlled concurrency tests use PostgreSQL locks to exercise competing booking requests and same-key retries. The [archived OpenSpec changes](openspec/changes/archive/) and repository history retain the design and task records; the test commands above let reviewers repeat the automated checks.
+Verification was part of the collaboration, not an assumption that generated code was correct. The assistant ran the integration suite and exercised the documented API flow. Early checks exposed a PostgreSQL time-zone startup failure and a test-fixture isolation issue; the assistant corrected them and reran the checks. Controlled concurrency tests use PostgreSQL locks to exercise competing booking requests and same-key retries. I also walked through the Postman collection against the running service, checking end-to-end responses and behavior from the client's perspective. The [archived OpenSpec changes](openspec/changes/archive/) and repository history retain the design and task records; the test commands and collection above let reviewers repeat these checks.
 
 The tests provide evidence for the exercised scenarios, not proof of every possible production failure. In particular, production authentication, authorization, tenant isolation, resource calendars, and key-retention policy need further work. I would use the technical interview to explain the design choices and their limits.
