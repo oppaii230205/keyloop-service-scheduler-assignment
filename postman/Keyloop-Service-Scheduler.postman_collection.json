@@ -1,0 +1,1241 @@
+{
+  "info": {
+    "_postman_id": "bb8fcbc7-f3e1-4952-b96e-3997c5e4e98c",
+    "name": "Keyloop Service Scheduler â€” API verification",
+    "description": "Run folders in order against a seeded database. Requests 01 and 08 create appointments. The collection never deletes data. See postman/README.md for dependencies and cases requiring extra fixtures.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "customerId",
+      "value": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "key": "vehicleId",
+      "value": "22222222-2222-4222-8222-222222222222"
+    },
+    {
+      "key": "dealershipId",
+      "value": "33333333-3333-4333-8333-333333333333"
+    },
+    {
+      "key": "serviceTypeId",
+      "value": "44444444-4444-4444-8444-444444444444"
+    },
+    {
+      "key": "technicianId",
+      "value": "55555555-5555-4555-8555-555555555555"
+    },
+    {
+      "key": "serviceBayId",
+      "value": "66666666-6666-4666-8666-666666666666"
+    },
+    {
+      "key": "startTime",
+      "value": ""
+    },
+    {
+      "key": "overlapTime",
+      "value": ""
+    },
+    {
+      "key": "beforeOverlapTime",
+      "value": ""
+    },
+    {
+      "key": "adjacentTime",
+      "value": ""
+    },
+    {
+      "key": "offsetTime",
+      "value": ""
+    },
+    {
+      "key": "bookingKey",
+      "value": ""
+    },
+    {
+      "key": "appointmentId",
+      "value": ""
+    },
+    {
+      "key": "adjacentId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "01 Booking, idempotency and boundaries",
+      "item": [
+        {
+          "name": "01 Create appointment â€” initialize scenario",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const start = new Date(Date.now() + (60 * 24 * 60 + Math.floor(Math.random() * 100000)) * 60000);",
+                  "start.setUTCSeconds(0, 0);",
+                  "pm.collectionVariables.set('startTime', start.toISOString());",
+                  "pm.collectionVariables.set('overlapTime', new Date(start.getTime() + 30 * 60000).toISOString());",
+                  "pm.collectionVariables.set('adjacentTime', new Date(start.getTime() + 60 * 60000).toISOString());",
+                  "pm.collectionVariables.set('offsetTime', new Date(start.getTime() + 7 * 3600000).toISOString().replace('Z', '+07:00'));",
+                  "pm.collectionVariables.set('beforeOverlapTime', new Date(start.getTime() - 30 * 60000).toISOString());",
+                  "pm.collectionVariables.set('bookingKey', pm.variables.replaceIn('{{$guid}}'));",
+                  "pm.collectionVariables.unset('appointmentId');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "if (pm.response.code === 201) {",
+                  " const appointment = pm.response.json();",
+                  " pm.collectionVariables.set('appointmentId', appointment.id);",
+                  " pm.test('Seeded customer and resources assigned', function () {",
+                  "  ['customerId', 'vehicleId', 'dealershipId', 'serviceTypeId', 'technicianId', 'serviceBayId'].forEach(function (field) {",
+                  "   pm.expect(appointment[field]).to.eql(pm.collectionVariables.get(field));",
+                  "  });",
+                  "  pm.expect(Date.parse(appointment.endTime) - Date.parse(appointment.startTime)).to.eql(3600000);",
+                  " });",
+                  " pm.test('Location identifies appointment', function () { pm.expect(pm.response.headers.get('Location')).to.include('/api/v1/appointments/' + appointment.id); });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{bookingKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "Run first. Creates a persistent appointment and fresh scenario variables.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "02 Retrieve appointment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Same appointment is returned', function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('appointmentId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/appointments/{{appointmentId}}",
+            "description": "Requires request 01."
+          },
+          "response": []
+        },
+        {
+          "name": "03 Retry same key and body",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Same appointment is returned', function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('appointmentId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{bookingKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "Requires request 01.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "04 Retry with equivalent UTC offset",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Same appointment is returned', function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('appointmentId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{bookingKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{offsetTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "05 Same key with changed start",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', function () { pm.response.to.have.status(409); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code IDEMPOTENCY_KEY_REUSED', function () { pm.expect(pm.response.json().code).to.eql('IDEMPOTENCY_KEY_REUSED'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{bookingKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{adjacentTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "06 Overlap with new key",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', function () { pm.response.to.have.status(409); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code CAPACITY_UNAVAILABLE', function () { pm.expect(pm.response.json().code).to.eql('CAPACITY_UNAVAILABLE'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{overlapTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07 Same slot with new key",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', function () { pm.response.to.have.status(409); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code CAPACITY_UNAVAILABLE', function () { pm.expect(pm.response.json().code).to.eql('CAPACITY_UNAVAILABLE'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "07b Earlier start overlaps first half",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', function () { pm.response.to.have.status(409); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code CAPACITY_UNAVAILABLE', function () { pm.expect(pm.response.json().code).to.eql('CAPACITY_UNAVAILABLE'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{beforeOverlapTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "08 Adjacent slot starts at previous end",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "if (pm.response.code === 201) pm.collectionVariables.set('adjacentId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "Creates a second persistent appointment.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{adjacentTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "02 Validation and error handling",
+      "item": [
+        {
+          "name": "Missing idempotency key",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code INVALID_REQUEST', function () { pm.expect(pm.response.json().code).to.eql('INVALID_REQUEST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Malformed idempotency key",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code INVALID_REQUEST', function () { pm.expect(pm.response.json().code).to.eql('INVALID_REQUEST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "not-a-uuid"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Malformed JSON",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code INVALID_REQUEST', function () { pm.expect(pm.response.json().code).to.eql('INVALID_REQUEST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"customerId\":",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Missing required fields",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code INVALID_REQUEST', function () { pm.expect(pm.response.json().code).to.eql('INVALID_REQUEST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Invalid vehicle UUID",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code INVALID_REQUEST', function () { pm.expect(pm.response.json().code).to.eql('INVALID_REQUEST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"not-a-uuid\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Timestamp without offset",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code INVALID_REQUEST', function () { pm.expect(pm.response.json().code).to.eql('INVALID_REQUEST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"2099-01-01T09:00:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Timestamp with too much precision",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code INVALID_REQUEST', function () { pm.expect(pm.response.json().code).to.eql('INVALID_REQUEST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"2099-01-01T09:00:00.1234567Z\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Past start",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', function () { pm.response.to.have.status(422); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code START_TIME_IN_PAST', function () { pm.expect(pm.response.json().code).to.eql('START_TIME_IN_PAST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"2000-01-01T09:00:00Z\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Unknown customerId",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code CUSTOMER_NOT_FOUND', function () { pm.expect(pm.response.json().code).to.eql('CUSTOMER_NOT_FOUND'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"99999999-9999-4999-8999-999999999999\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Unknown vehicleId",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code VEHICLE_NOT_FOUND', function () { pm.expect(pm.response.json().code).to.eql('VEHICLE_NOT_FOUND'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"99999999-9999-4999-8999-999999999999\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Unknown dealershipId",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code DEALERSHIP_NOT_FOUND', function () { pm.expect(pm.response.json().code).to.eql('DEALERSHIP_NOT_FOUND'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"99999999-9999-4999-8999-999999999999\",\n  \"serviceTypeId\": \"{{serviceTypeId}}\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Unknown serviceTypeId",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('requestKey', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code SERVICE_TYPE_NOT_FOUND', function () { pm.expect(pm.response.json().code).to.eql('SERVICE_TYPE_NOT_FOUND'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{requestKey}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerId\": \"{{customerId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"dealershipId\": \"{{dealershipId}}\",\n  \"serviceTypeId\": \"99999999-9999-4999-8999-999999999999\",\n  \"startTime\": \"{{startTime}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Unknown appointment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code APPOINTMENT_NOT_FOUND', function () { pm.expect(pm.response.json().code).to.eql('APPOINTMENT_NOT_FOUND'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/appointments/99999999-9999-4999-8999-999999999999",
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Malformed appointment ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code INVALID_REQUEST', function () { pm.expect(pm.response.json().code).to.eql('INVALID_REQUEST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/appointments/not-a-uuid",
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Unknown route",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', function () { pm.response.to.have.status(404); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code NOT_FOUND', function () { pm.expect(pm.response.json().code).to.eql('NOT_FOUND'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/not-a-real-route",
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Unsupported method",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 405', function () { pm.response.to.have.status(405); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Error code METHOD_NOT_ALLOWED', function () { pm.expect(pm.response.json().code).to.eql('METHOD_NOT_ALLOWED'); });",
+                  "pm.test('Allow header contains POST', function () { pm.expect(pm.response.headers.get('Allow')).to.include('POST'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/appointments",
+            "description": ""
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "03 Health and observability",
+      "item": [
+        {
+          "name": "Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Status is UP', function () { pm.expect(pm.response.json().status).to.eql('UP'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/health",
+            "description": ""
+          },
+          "response": []
+        },
+        {
+          "name": "Booking outcome metrics",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('Outcome metric name', function () { pm.expect(pm.response.json().name).to.eql('scheduler.booking.outcomes'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/metrics/scheduler.booking.outcomes",
+            "description": "Run after booking requests; counters reset on restart."
+          },
+          "response": []
+        },
+        {
+          "name": "HTTP request metrics",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Correlation ID is returned', function () { pm.expect(pm.response.headers.get('X-Correlation-Id')).to.match(/^[0-9a-f-]{36}$/i); });",
+                  "pm.test('HTTP timer name', function () { pm.expect(pm.response.json().name).to.eql('http.server.requests'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/metrics/http.server.requests",
+            "description": ""
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

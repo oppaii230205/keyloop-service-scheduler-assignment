@@ -89,6 +89,10 @@ try {
 
 A client should reuse the same key when retrying an uncertain operation. Successful keys are retained for the lifetime of the exercise data; failed attempts are not retained. A temporary lock-wait failure returns `503` and can be retried with the same key. Input timestamps require an explicit offset and no more than microsecond precision.
 
+## Explore with Postman
+
+Import the [Postman collection](postman/Keyloop-Service-Scheduler.postman_collection.json) to run booking, retry, validation, and observability cases. The [Postman guide](postman/README.md) explains request order, persistent test data, optional fixtures, and concurrency-test limitations.
+
 ## Run the tests
 
 With Docker running:
