@@ -1,7 +1,7 @@
 {
   "info": {
     "_postman_id": "bb8fcbc7-f3e1-4952-b96e-3997c5e4e98c",
-    "name": "Keyloop Service Scheduler â€” API verification",
+    "name": "Keyloop Service Scheduler API verification",
     "description": "Run folders in order against a seeded database. Requests 01 and 08 create appointments. The collection never deletes data. See postman/README.md for dependencies and cases requiring extra fixtures.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
@@ -72,7 +72,7 @@
       "name": "01 Booking, idempotency and boundaries",
       "item": [
         {
-          "name": "01 Create appointment â€” initialize scenario",
+          "name": "01 Create appointment initialize scenario",
           "event": [
             {
               "listen": "prerequest",
